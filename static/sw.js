@@ -1,6 +1,11 @@
 /* Gemmer appen på telefonen, så den åbner hurtigt og også uden net. Nyt hentes først, når der er forbindelse. */
 const RUNTIME = "__RUNTIME__", FIXED = "motor-" + RUNTIME, LIVE = "side";
-self.addEventListener("install", () => self.skipWaiting());
+// Siden er allerede hentet, når service workeren starter første gang, så skallen gemmes her.
+const SHELL = ["./", "static/style.css", "static/app.js", "static/worker.js", "static/manifest.json", "static/icon-192.png", "data/start.json"];
+self.addEventListener("install", e => {
+  self.skipWaiting();
+  e.waitUntil(caches.open(LIVE).then(c => Promise.allSettled(SHELL.map(f => c.add(new Request(f, {cache: "no-cache"}))))));
+});
 self.addEventListener("activate", e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith("motor-") && k !== FIXED) await caches.delete(k);
   await clients.claim();
