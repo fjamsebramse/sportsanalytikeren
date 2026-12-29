@@ -811,8 +811,8 @@ def test_half_lines_and_propline_status():
     assert "propline" in service.SOURCE_NAME  # ellers vises kilden og fejl i den ikke
 
 
-UNIT_CASES = [(2., .5, 9, 1), (2., .504, 9, 1), (2., .52, 9, 2), (2., .53, 9, 3), (2., .54, 9, 4), (2., .56, 9, 5), (2., .56, 5, 4), (2., .56, 3, 3), (2., .6, 9, 1),
-              (15., .075, 9, 1), (1.2, .86, 9, 3), (None, .5, 9, 1), (2., None, 0, 1)]
+UNIT_CASES = [(2., .5, 9, 0), (2., .504, 9, 0), (2., .52, 9, 2), (2., .53, 9, 3), (2., .54, 9, 4), (2., .56, 9, 5), (2., .56, 5, 4), (2., .56, 3, 3), (2., .6, 9, 0),
+              (15., .075, 9, 1), (1.2, .86, 9, 3), (None, .5, 9, 0), (2., None, 0, 0)]
 
 
 def test_units():
@@ -1032,22 +1032,23 @@ def test_own_bets_are_settled_in_kroner_and_kept(client):
     bet = lambda sel, **kw: dict(match_id=m["id"], subject="hold", market="points:vinder", selection=sel) | dict(stake=40, price=2.1, book="Testbook", units=4) | kw
     assert call("list", **bet("home"))[0]
     assert client.post("/api/list", json=bet("away", stake=10, price=3, book=None, units=None)).status_code == 200
+    assert call("list", **bet("away", stake=5, price=3, units=0))[0]
     assert call("list", match_id=m["id"], subject="hold", market="points:vinder", selection="home")[0]  # gemt, men ikke spillet
     for bad in (dict(stake=0), dict(stake=-5), dict(price=1), dict(price=None), dict(stake=True), dict(stake="40")):
         assert not call("list", **bet("home", **bad))[0]
     d = json.loads(web.handle("list")[1])
-    assert d["bets"]["total"]["open"] == 50 and d["bets"]["total"]["waiting"] == 2 and len(d["items"]) == 3
+    assert d["bets"]["total"]["open"] == 55 and d["bets"]["total"]["waiting"] == 3 and len(d["items"]) == 4
     with db.connect() as con:
         con.execute("UPDATE matches SET home_goals=30, away_goals=10 WHERE id=?", (m["id"],))
     web.import_mine(web.export_mine())  # kopien har spillene med og giver ingen dubletter
     d = json.loads(web.handle("list")[1])
     t = d["bets"]["total"]
-    assert (t["settled"], t["hits"], t["staked"]) == (2, 1, 50) and t["profit"] == pytest.approx(40 * 1.1 - 10) and d["settled"] == 1
-    assert {(r["name"], r["saved"]) for r in d["bets"]["groups"][0]["rows"]} == {("4 units", 1), ("Ukendt", 1)}
+    assert (t["settled"], t["hits"], t["staked"]) == (3, 1, 55) and t["profit"] == pytest.approx(40 * 1.1 - 15) and d["settled"] == 1
+    assert {(r["name"], r["saved"]) for r in d["bets"]["groups"][0]["rows"]} == {("4 units", 1), ("Ukendt", 1), ("Intet spil", 1)}
     # Bookmakeren afgjorde anderledes: indsatsen retur, og siden tilbage til appens eget facit.
     won = next(i for i in d["items"] if i["stake"] == 40)
     assert call("result", id=won["id"], status="annulleret")[0]
-    assert json.loads(web.handle("list")[1])["bets"]["total"]["profit"] == -10
+    assert json.loads(web.handle("list")[1])["bets"]["total"]["profit"] == -15
     assert client.post("/api/result", json=dict(id=won["id"], status="afventer")).status_code == 200
     assert next(i for i in json.loads(web.handle("list")[1])["items"] if i["id"] == won["id"])["status"] == "ramt"
     assert not call("result", id=won["id"], status="x")[0] and not call("result", id=99999, status="ramt")[0]
@@ -1068,3 +1069,21 @@ def test_backup_from_before_bets_can_be_loaded(client):
     old["list"][0] |= dict(stake=-1, odds=2)
     with pytest.raises(ValueError, match="ikke en kopi"):
         web.import_mine(json.dumps(old))
+
+
+def test_old_one_unit_rows_are_set_aside_once(client, tmp_path):
+    put = lambda con, n: con.execute("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need,method) VALUES('TEST','hold','x',NULL,'home',?,.5,.5,'marked')", (n,))
+    count = lambda: {r["units"]: r["saved"] for r in service.unit_record(con)}
+    with db.connect() as con:
+        con.execute("DELETE FROM unit_log")
+        con.execute("PRAGMA user_version=0")
+        put(con, 1), put(con, 2)
+    db.init()
+    with db.connect() as con:
+        assert count() == {2: 1}
+        put(con, 1)
+    publish.build(tmp_path / "site", with_runtime=False)  # mærket følger med den udgivne database
+    web.load((tmp_path / "site/data/sport.db.gz").read_bytes())
+    with db.connect() as con:
+        assert count() == {2: 1, 1: 1}
+        con.execute("DELETE FROM unit_log")

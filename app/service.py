@@ -844,7 +844,7 @@ def rank(con, days=RANK_DAYS):
         for (subject, market), lines in offers.items():  # andre grænser kommer kun med, når der er værdi
             for line, books in lines.items():
                 chance, n = sure.get((subject, market, line), ({}, 0))
-                if any(units(max(o[s] for o in books.values()), p, n) > 1 for s, p in chance.items()):
+                if any(units(max(o[s] for o in books.values()), p, n) for s, p in chance.items()):
                     extra.append((subject, market, line, None))
         jobs, done = [(s, k, main_line(offers[s, k], ln), o if main_line(offers[s, k], ln) == ln else None) if (s, k) in offers else (s, k, ln, o) for s, k, ln, o in jobs], set()
         for subject, market, line, odds in jobs + extra:
@@ -871,13 +871,13 @@ def outcomes(con):
 
 
 def units(odds, chance, books):
-    """1-5 units efter en halv Kelly-indsats, hvor 1 unit er 1 % af spillebeløbet. Samme regler som units() i app.js.
+    """0 (intet spil) uden kendt værdi, ellers 1-5 units: en halv Kelly-indsats, hvor 1 unit er 1 % af spillebeløbet. Samme regler som units() i app.js.
     Chancen er markedets. Modellen tæller ikke med, fordi den ikke har slået bookmakerne i test."""
     if not odds or not chance:
-        return 1
+        return 0
     value = chance * odds - 1
     if value < .01 or value > .15:  # over 15 % er næsten altid en fejl eller et forældet odds
-        return 1
+        return 0
     return max(1, min(5 if books >= 6 else 4 if books >= 4 else 3, math.floor(50 * value / max(odds - 1, .5) + .5)))
 
 
@@ -976,7 +976,7 @@ def my_bets(bets):
     split = lambda f: [dict(name=k, **total([r for r in bets if f(r) == k])) for k in sorted({f(r) for r in bets})]
     sport = dict(fodbold="Fodbold", nba="NBA", nfl="NFL", cykling="Cykling")
     return dict(total=total(bets), groups=[
-        dict(title="Appens units, da du spillede", rows=split(lambda r: f"{r['units']} unit{'s' if r['units'] > 1 else ''}" if r["units"] else "Ukendt")),
+        dict(title="Appens units, da du spillede", rows=split(lambda r: "Ukendt" if r["units"] is None else f"{r['units']} unit{'s' if r['units'] > 1 else ''}" if r["units"] else "Intet spil")),
         dict(title="Sport", rows=split(lambda r: sport.get(r["sport"], r["sport"]))), dict(title="Bookmaker", rows=split(lambda r: r["book"] or "Ikke angivet"))] if bets else [])
 
 

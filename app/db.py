@@ -101,6 +101,9 @@ def init():
         if "fair" not in {r["name"] for r in con.execute("PRAGMA table_info(outcomes)")}:
             con.execute("ALTER TABLE outcomes ADD COLUMN odds REAL")
             con.execute("ALTER TABLE outcomes ADD COLUMN fair REAL")
+        if con.execute("PRAGMA user_version").fetchone()[0] < 1:  # 1 unit betød før også "ingen værdi", så de rækker kan ikke bruges til kontrol
+            con.execute("UPDATE unit_log SET method='gammel' WHERE method='marked' AND units=1")
+            con.execute("PRAGMA user_version=1")
         for name, kind in (("stake", "REAL"), ("book", "TEXT"), ("units", "INTEGER")):  # brugerens egne spil
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(predictions)")}:
                 con.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")

@@ -43,7 +43,7 @@ def save(con, selection, stake=None, price=None, book=None, units=None, **d):
     pid = service.store(con, service.estimate(con, **d), selection, "bruger")
     if stake is not None:
         con.execute("UPDATE predictions SET odds=?, fair=NULL, stake=?, book=?, units=? WHERE id=?",
-                    (price, stake, str(book or "")[:60] or None, units if units in (1, 2, 3, 4, 5) else None, pid))
+                    (price, stake, str(book or "")[:60] or None, units if units in range(6) else None, pid))
     return {"id": pid}
 
 
@@ -116,7 +116,7 @@ def import_mine(text):
         for r in rows:
             assert r["status"] in STATUS and isinstance(json.loads(r["detail"])["text"], str)
             assert all(isinstance(r[k], (int, float)) for k in ("p", "lo", "hi"))
-            assert r.get("stake") is None or (0 < r["stake"] <= 1e6 and 1 < r["odds"] <= 1000 and isinstance(r.get("book") or "", str) and r.get("units") in (None, 1, 2, 3, 4, 5))
+            assert r.get("stake") is None or (0 < r["stake"] <= 1e6 and 1 < r["odds"] <= 1000 and isinstance(r.get("book") or "", str) and r.get("units") in (None, 0, 1, 2, 3, 4, 5))
     except (ValueError, KeyError, TypeError, AssertionError, AttributeError):
         raise bad from None
     try:
