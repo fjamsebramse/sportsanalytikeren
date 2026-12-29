@@ -13,7 +13,7 @@ _cache = {}
 LEAGUE_SOURCES = {"NFL": ["nflverse"], "NBA": ["wikipedia"], "Superliga": ["wikipedia"], "A-League": ["wikipedia"],
                   "Premier League": ["openligadb", "openfootball", "wikipedia"], "Bundesliga": ["openligadb", "openfootball"],
                   "LaLiga": ["wikipedia", "openfootball"], "Serie A": ["wikipedia", "openfootball"], "WorldTour": ["wikidata"]}
-SOURCE_NAME = {"nflverse": "nflverse", "openfootball": "openfootball", "openligadb": "OpenLigaDB", "wikipedia": "Wikipedia", "wikidata": "Wikidata"}
+SOURCE_NAME = {"nflverse": "nflverse", "openfootball": "openfootball", "openligadb": "OpenLigaDB", "wikipedia": "Wikipedia", "wikidata": "Wikidata", "propline": "PropLine"}
 BOOKS = {"danskespil": "Oddset (Danske Spil)", "bet25": "Bet25", "unibet": "Unibet (international)"}
 SELECTIONS = {"home": "Hjemme", "draw": "Uafgjort", "away": "Ude", "over": "Over", "under": "Under"}
 
@@ -677,7 +677,8 @@ def main_line(lines, default):
     """Bookmakernes grænse: helst appens egen, ellers den flest har, og derefter den med mest lige odds."""
     if default in lines:
         return default
-    return min(lines, key=lambda x: (-len(lines[x]), min(abs(1 / list(o.values())[0] - 1 / list(o.values())[-1]) for o in lines[x].values()), abs(x or 0)))
+    # Halve grænser først: ved hele kan indsatsen gå retur, og så siger procenten mindre.
+    return min(lines, key=lambda x: (x is not None and x % 1 == 0, -len(lines[x]), min(abs(1 / list(o.values())[0] - 1 / list(o.values())[-1]) for o in lines[x].values()), abs(x or 0)))
 
 
 def prices(con):

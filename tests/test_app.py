@@ -796,3 +796,10 @@ def test_bookmaker_team_names():
             ("NFL", set(), {"San Francisco 49ers": "SF", "Los Angeles Rams": "LA", "Los Angeles Chargers": "LAC", "Ukendt": None})):
         for name, want in pairs.items():
             assert propline.team(name, league, known) == want, name
+
+
+def test_half_lines_and_propline_status():
+    even = {"a": {"over": 1.9, "under": 1.9}}
+    assert service.main_line({3.0: even, 2.5: {"a": {"over": 1.5, "under": 2.5}}}, None) == 2.5  # hel grænse kan gå retur
+    assert service.main_line({3.0: even}, None) == 3.0
+    assert "propline" in service.SOURCE_NAME  # ellers vises kilden og fejl i den ikke

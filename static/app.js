@@ -187,6 +187,8 @@ async function toplist() {
   const versusOdds = (p, odds, fair, from, all) => { if (!odds) return `<span class="bm small muted">Bookmakerodds: ikke tilgængelig</span>`;
     const ev = p * odds - 1;
     return `<span class="bm small"><span><small>${esc(from)}</small><b>${num(odds, 2)}</b></span><span><small>${fair ? "Bookmakers chance" : "Inkl. margin"}</small><b>${pct(fair || 1 / odds)}</b></span><span><small>Forskel</small><b>${signed(p - (fair || 1 / odds), "pp")}</b></span><span><small>Forventet værdi</small><b>${signed(ev, "%")}</b></span>${all?.length > 1 ? `<span class="all">${all.map(x => `${esc(x.book)} ${num(x.odds, 2)}`).join(" · ")}</span>` : ""}</span>`; };
+  const notes = (p, odds, fair, line) => [line != null && line % 1 === 0 && "Ender det præcis på grænsen, får du indsatsen retur. Procenten gælder, når det ikke sker.",
+    odds && fair && Math.abs(p - fair) > .15 && "Stor forskel: modellen mangler sandsynligvis viden, som bookmakeren har."].filter(Boolean).map(x => `<span class="foot small muted">${x}</span>`).join("");
   app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""}</p>
   <div id="sport">${chips("Sport", SPORTS, best.sport)}</div>
   <label class="switch"><input type="checkbox" id="only"${best.only ? " checked" : ""}><span>Skjul udfald med "ikke" og "under"</span></label>
@@ -207,7 +209,7 @@ async function toplist() {
     });
     $("#out").innerHTML = rows.length ? `<p class="muted small" role="status">${num(rows.length)} udfald, heraf ${num(rows.filter(r => r[10]).length)} med bookmakerodds</p><ol class="rank">${rows.slice(0, shown).map(([id, subject, market, line, sel, text, p, lo, hi, c, odds, fair, from, all], i) => { const m = d.matches[id];
       return `<li><a href="${esc([url("kamp", id), subject, market, line ?? ""].map((x, n) => n ? encodeURIComponent(x) : x).join("/"))}"><span class="no">${num(i + 1)}</span><span class="t"><strong>${esc(text)}</strong><span class="muted small">${m.away ? `${esc(versus(m))}<br>` : `${esc(m.home)}<br>`}${esc(m.league)}, ${nice(localDay(m)).toLowerCase()}${kick(m) ? ` kl. ${kick(m)}` : ""}</span></span>
-        <span class="p"><b>${top(p)}</b><span class="muted small">fair odds ${num(1 / p, 2)}</span></span><span class="meter" aria-hidden="true"><i style="width:${p * 100}%"></i></span>${versusOdds(p, odds, fair, from, all)}<span class="foot small muted">Usikkerhed ${top(lo)} til ${top(hi)}${conf(c)}</span></a></li>`; }).join("")}</ol>
+        <span class="p"><b>${top(p)}</b><span class="muted small">fair odds ${num(1 / p, 2)}</span></span><span class="meter" aria-hidden="true"><i style="width:${p * 100}%"></i></span>${versusOdds(p, odds, fair, from, all)}<span class="foot small muted">Usikkerhed ${top(lo)} til ${top(hi)}${conf(c)}</span>${notes(p, odds, fair, line)}</a></li>`; }).join("")}</ol>
       ${rows.length > shown ? `<button id="more" class="wide-btn">Vis 50 mere</button>` : ""}` : `<section class="empty"><p>${d.items.length ? "Ingen udfald passer til filtrene." : "Der er ingen beregnede udfald lige nu."}</p><p class="muted">${best.priced ? "Kilderne har ingen bookmakerodds til disse udfald lige nu. Du kan indtaste odds på kampens side og gemme udfaldet. Så kommer sammenligningen med her." : best.sport === "cykling" ? "Cykelløb kommer med, når startlisten er offentliggjort, typisk få dage før start." : "Prøv en længere periode eller en anden sport."}</p></section>`;
     if ($("#more")) $("#more").onclick = () => { shown += 50; draw(); };
   };
@@ -403,7 +405,7 @@ function result(e) {
     <p class="small muted">Ikke medregnet: ${e.missing.map(esc).join(", ")}.</p>`)}
   ${fold("Sammenligning med odds", `${odds ? table(["", ...e.options.map(o => esc(o.label))], [["Odds", ...e.options.map(o => num(o.odds, 2))],
       ["Bookmaker uden margin", ...e.options.map(o => pct(o.fair, 1))], ["Model", ...e.options.map(o => pct(o.p, 1))], ["Forskel", ...e.options.map(o => signed(o.diff, "pp"))], ["Forventet værdi", ...e.options.map(o => signed(o.ev, "%"))]])
-      + `<p class="small muted">Bookmakerens margin: ${pct(e.margin, 1)}. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
+      + `<p class="small muted">Bookmakerens margin: ${pct(e.margin, 1)}.${e.line != null && e.line % 1 === 0 ? " Ender det præcis på grænsen, får du indsatsen retur. Procenterne gælder, når det ikke sker." : ""} En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
     : e.options[0].odds ? `${table(["", "Ja"], [["Odds", num(e.options[0].odds, 2)], ["Bookmaker, inkl. margin", pct(1 / e.options[0].odds, 1)], ["Model", pct(e.options[0].p, 1)], ["Forventet værdi", signed(e.options[0].ev, "%")]])}<p class="small muted">Bookmakerens margin kan ikke fjernes, når der kun er odds på den ene side. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
     : e.options[0].selection === "ja" ? `<p class="muted">Indtast odds for at se forventet værdi. Der findes ingen gratis, åben kilde til cykelodds.</p>`
     : `<p class="muted">Indtast odds for alle udfald for at fjerne marginen og se forventet værdi.</p>`}`, odds || !!e.options[0].odds)}
@@ -547,7 +549,7 @@ async function favorites() {
 }
 async function sourcesPage() {
   const s = await api("status"), care = await upkeep(s), bad = care.filter(c => !c.ok).length;
-  app.innerHTML = `<h1>Status og kilder</h1><p class="sub">Appen henter selv alle data fra gratis, åbne kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
+  app.innerHTML = `<h1>Status og kilder</h1><p class="sub">Appen henter selv alle data fra gratis kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
   <section><h2>Vedligeholdelse</h2><p>${bad ? `<strong>${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed.</strong>` : "Alt er i orden. Du skal ikke gøre noget."}</p>
   <ul class="checks">${care.sort((a, b) => a.ok - b.ok).map(c => `<li class="${c.ok ? "ok" : "act"}"><strong>${c.ok ? "✓ I orden" : "⚠ Gør noget"}: ${esc(c.title)}</strong><span>${c.html}</span></li>`).join("")}</ul></section>
   ${fold("Dækning i den aktuelle sæson", `${table(["Liga", "Kilder", "Sæson", "Resultater", "Nyeste resultat", "Mangler", "Uden dato", "Målscorere"], s.coverage.map(c => [esc(c.league), c.sources.map(i => esc(s.sources.find(x => x.id === i)?.name || i)).join(", "), esc(c.season), num(c.played), c.latest ? day(c.latest) : NA, c.stale ? `⚠ ${num(c.missing)}` : num(c.missing), num(c.undated), c.scorers == null ? "–" : pct(c.scorers)]), 3)}
