@@ -61,6 +61,10 @@ def parse(event, league, known=()):
                     player = who if name in ("Yes", "Over") else name
                     if player and side is None:
                         out.append((f"navn|{player}", "maal", .5, "over", b["key"], odds))
+                elif mk["key"] in ("player_cards", "player_assists") and stat == "goals" and b["key"] in BOOKS and name not in ("No", "Under") and line in (None, .5):
+                    player = who if name in ("Yes", "Over") or name.startswith("1+") else name
+                    if player and side is None and not name.startswith("2+"):
+                        out.append((f"navn|{player}", "kort" if mk["key"] == "player_cards" else "assist", .5, "over", b["key"], odds))
     first = {}  # samme udfald to gange: hovedmarkedet står først og gælder
     for r in out:
         first.setdefault(r[:5], r)
@@ -92,7 +96,7 @@ class PropLine(Source):
                                                 (league, league)) for t in m}
             if not upcoming:
                 continue
-            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("" if league in ("NBA", "NFL") else ",anytime_goal_scorer"),
+            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("" if league in ("NBA", "NFL") else ",anytime_goal_scorer,player_cards,player_assists"),
                                                                         bookmakers=",".join([*BOOKS, *MARKET])))
             if r.status_code in (401, 403, 429):
                 raise RuntimeError(f"PropLine afviste nøglen eller kvoten er brugt (HTTP {r.status_code})")
@@ -119,5 +123,5 @@ class PropLine(Source):
         return bool(rows)
 
 
-SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds må vises på hjemmesider, men ikke udgives som datasæt. Ikke open source. Gratis plan. "
-                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med")
+SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds og beregninger på kampstatistik må vises på hjemmesider, men data må ikke udgives som datasæt. Ikke open source. Gratis plan. "
+                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med. Desuden kort, assists og spilletid pr. spiller i de fem andre fodboldligaer, som PropLine samler fra ESPN; appen viser kun beregninger på dem")

@@ -33,7 +33,7 @@ FILES = {
     "python_stdlib.zip": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28",
     "pyodide-lock.json": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010",
     NUMPY: "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf"}
-CODE = ("__init__", "backtest", "cycling", "db", "players", "scorers", "service", "stats", "teams", "web")
+CODE = ("__init__", "backtest", "cycling", "db", "players", "props", "scorers", "service", "stats", "teams", "web")
 
 
 def restore(address):
@@ -58,6 +58,8 @@ def players():
     try:
         with Client(timeout=60) as c:
             spillerdata.collect(c)
+        with db.connect() as con:
+            spillerdata.assess(con)
     except Exception as e:
         print(f"[spillerdata] fejl: {type(e).__name__}")
 
@@ -77,7 +79,7 @@ def refresh():
         if after[t] < .95 * n:
             raise SystemExit(f"[web] {t} faldt fra {n} til {after[t]}. Den gamle side beholdes")
     with db.connect() as con:
-        last = con.execute("SELECT MAX(created_at) FROM backtests").fetchone()[0]
+        last = con.execute("SELECT MAX(created_at) FROM backtests WHERE id NOT IN ('spiller:kort', 'spiller:assist')").fetchone()[0]
         if not con.execute("SELECT 1 FROM backtests WHERE id LIKE 'hold:%' AND params LIKE '%\"level\"%'").fetchone():
             changed, last = True, None  # indstillinger fra en ældre udgave af modellen
     if changed and (not last or datetime.now(timezone.utc) - datetime.fromisoformat(last) > timedelta(hours=20)):

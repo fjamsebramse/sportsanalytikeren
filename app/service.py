@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
-from . import cycling, db, players, scorers, teams
+from . import cycling, db, players, props, scorers, teams
 from .stats import Unavailable, american, confidence, careful, devig
 
 _cache = {}
@@ -17,7 +17,7 @@ SOURCE_NAME = {"nflverse": "nflverse", "openfootball": "openfootball", "openliga
 BOOKS = {"danskespil": "Oddset (Danske Spil)", "bet25": "Bet25", "unibet": "Unibet (international)"}
 # Bruges kun til at beregne markedets chance. Pinnacle skal altid være med, da den har lav margin og tåler store indsatser.
 MARKET = ("pinnacle", "matchbook", "betfair_ex", "sxbet", "novig", "betonlineag", "draftkings", "fanduel", "bovada", "heritage", "dafabet", "sbobet")
-NEED = {"vinder": {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over", "under"}, "ude": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
+NEED = {"vinder": {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over", "under"}, "ude": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}, "kort": {"over"}, "assist": {"over"}}
 
 
 def needed(m, market):
@@ -419,16 +419,60 @@ def goal_estimate(con, m, pid, key, line):
                 few=8, many=1000)  # uden opstillinger er konfidensen aldrig høj
 
 
+def prop_rows(con, mid):
+    return [dict(r) for r in con.execute("SELECT * FROM props WHERE match_id=? ORDER BY p DESC, name", (mid,))]
+
+
+def add_props(con, m, squad):
+    """Læg kort og assists til kampens målscorere. Spillere uden mål kommer med for sig selv."""
+    by = {p["player_id"]: p for p in squad}
+    for r in prop_rows(con, m["id"]):
+        p = by.get(r["subject"])
+        if not p:
+            p = by[r["subject"]] = dict(player_id=r["subject"], name=r["name"], team=r["team"], pos="", available=True, note="", markets={})
+        p["markets"][r["market"]] = r["p"]
+        p.setdefault("props", {})[r["market"]] = {k: r[k] for k in ("p", "games", "hits", "minutes", "recent")}
+    return list(by.values())
+
+
+def props_missing(m):
+    if m["league"] == "Superliga":
+        return "Kort og assists er ikke tilgængelige i Superligaen. Ingen gratis kilde med klare vilkår dækker den"
+    return "Kort og assists er ikke tilgængelige for denne kamp. Enten er kampen over 14 dage væk, eller også mangler kilden for mange af holdenes kampe"
+
+
+def prop_estimate(con, m, pid, key, line):
+    if line != .5:
+        raise ValueError("Grænsen skal være 0,5")
+    r = con.execute("SELECT * FROM props WHERE match_id=? AND subject=? AND market=?", (m["id"], pid, key)).fetchone()
+    if not r:
+        raise Unavailable(props_missing(m))
+    dk, pp, card = lambda v, d=2: f"{v:.{d}f}".replace(".", ","), r["p"], key == "kort"
+    yes, no = ("Får kort", "Får ikke kort") if card else ("Laver assist", "Laver ikke assist")
+    what = "kort" if card else "assists"
+    factors = [dict(name=f"Kampe med {'kort' if card else 'assist'}", value=f"{r['hits']} af {r['games']}", effect=None, note="kampe i ligaen i denne sæson, hvor spilleren var på banen"),
+               dict(name=f"{what.capitalize()} pr. 90 minutter i modellen", value=dk(r["rate"]), effect=r["rate"] / r["base"] - 1 if r["base"] else None, note=f"mod {dk(r['base'])} for positionen. Spillerens egne tal er trukket mod det gennemsnit"),
+               dict(name="Forventet spilletid", value=f"{r['minutes']:.0f} min.", effect=None, note="når spilleren er på banen, ud fra de seneste 8 kampe"),
+               dict(name="Modstander", value="", effect=r["opp"], note=f"{what}, som ligaens hold får mod dette hold"),
+               dict(name="Hjemme eller ude", value="hjemme" if r["team"] == m["home"] else "ude", effect=r["side"], note="gennemsnit i ligaen")]
+    warnings = [f"Spilleren var kun med i {r['recent']} af holdets seneste {props.LAST} kampe."] if r["recent"] < 3 else []
+    return dict(subject=pid, label=r["name"], title=props.MARKETS[key][1], mean=pp, mean_label=f"Chancen gælder kun, hvis spilleren kommer på banen", sample=r["games"],
+                sample_label=f"{r['games']} kampe på banen i sæsonen", factors=factors, warnings=warnings, line=line,
+                options=[dict(selection="over", label=yes, p=pp, lo=r["lo"], hi=r["hi"]), dict(selection="under", label=no, p=1 - pp, lo=1 - r["hi"], hi=1 - r["lo"])],
+                missing=["om spilleren er med i kampen", "dommeren" if card else "hvem der tager hjørnespark og frispark", "skader", "karantæner"], few=8, many=1000)
+
+
 def goal_page(con, pid):
     _, league, team, name = pid.split("|", 3)
     data = goal_data(con)
     season = max((s for l, s, t in data.games if (l, t) == (league, team)), default=None)
     games = data.games.get((league, season, team), [])
-    if not any(name in g["by"] for g in games):
-        raise NotFound("Spilleren findes ikke")
     nxt = next((m for m in upcoming(con, league=league) if team in (m["home"], m["away"])), None)
-    return dict(kind="fodbold", player=dict(player_id=pid, name=name, team=team), league=league, season=season, next=nxt,
-                sources=LEAGUE_SOURCES[league], games=[{k: g[k] for k in ("id", "date", "opponent", "home", "n", "known")} |
+    extra = [dict(r) | dict(label=props.MARKETS[r["market"]][1]) for r in con.execute("SELECT * FROM props WHERE match_id=? AND subject=? ORDER BY market DESC", (nxt["id"], pid))] if nxt else []
+    if not any(name in g["by"] for g in games) and not con.execute("SELECT 1 FROM props WHERE subject=? LIMIT 1", (pid,)).fetchone():
+        raise NotFound("Spilleren findes ikke")
+    return dict(kind="fodbold", player=dict(player_id=pid, name=name, team=team), league=league, season=season, next=nxt, props=extra,
+                sources=LEAGUE_SOURCES[league] + (["propline"] if extra else []), games=[{k: g[k] for k in ("id", "date", "opponent", "home", "n", "known")} |
                                                        dict(goals=g["by"].get(name, 0) if g["known"] else None) for g in games])
 
 
@@ -521,11 +565,11 @@ def estimate(con, match_id, subject, market, line=None, odds=None, snap=None):
         raise Unavailable("Kampen er begyndt eller spillet. Appen vurderer kun kommende kampe")
     if (m["sport"] == "cykling") != subject.startswith("cy|"):
         raise ValueError("Ukendt marked")
-    e = race_estimate(con, m, subject, market) if m["sport"] == "cykling" else team_estimate(con, m, market, line) if subject == "hold" else goal_estimate(con, m, subject, market, line) \
+    e = race_estimate(con, m, subject, market) if m["sport"] == "cykling" else team_estimate(con, m, market, line) if subject == "hold" else (prop_estimate if market in props.MARKETS else goal_estimate)(con, m, subject, market, line) \
         if subject.startswith("fb|") and m["sport"] == "fodbold" else player_estimate(con, m, subject, market, line, snap)
     few, many = e.pop("few"), e.pop("many")
     width = max(o["hi"] - o["lo"] for o in e["options"])
-    e.update(match={k: v for k, v in m.items() if k != "extra"}, market=market, source=", ".join(SOURCE_NAME[s] for s in LEAGUE_SOURCES[m["league"]]),
+    e.update(match={k: v for k, v in m.items() if k != "extra"}, market=market, source=", ".join(SOURCE_NAME[s] for s in (["propline"] if market in props.MARKETS else LEAGUE_SOURCES[m["league"]])),
              confidence=confidence(e["sample"], width, e["warnings"], few, many), margin=None)
     if m["sport"] == "cykling" and odds and odds[0] and not any(odds[1:]):
         # Bookmakere giver kun odds på "ja". Uden den anden side kan marginen ikke fjernes.
@@ -566,7 +610,11 @@ def match_detail(con, mid):
                                                (m["season"], m["round"])).fetchone() is not None
         if m["sport"] == "fodbold":
             out["players"], out["player_reasons"] = goal_squad(con, m)
-    out["player_markets"] = {k: v.label for k, v in players.MARKETS.items()} | {scorers.MARKET: scorers.LABEL}
+            out["players"] = add_props(con, m, out["players"])
+            has = any(p.get("props") for p in out["players"])
+            out["props_reason"] = None if has else props_missing(m)
+            out["sources"] = out["sources"] + ["propline"] * has
+    out["player_markets"] = {k: v.label for k, v in players.MARKETS.items()} | {scorers.MARKET: scorers.LABEL} | {k: v[1] for k, v in props.MARKETS.items()}
     return out
 
 
@@ -576,7 +624,7 @@ def store(con, e, selection, kind, verb="INSERT"):
     if not o:
         raise ValueError("Ukendt valg")
     text = e["title"] + ": " + o["label"]
-    if e["line"] is not None and selection in ("over", "under"):
+    if e["line"] is not None and selection in ("over", "under") and e["market"] not in props.MARKETS:
         text += f" {e['line']:g}".replace(".", ",")
     return con.execute(
         f"{verb} INTO predictions(created_at,kind,match_id,subject,label,market,line,selection,p,lo,hi,sample,confidence,"
@@ -593,6 +641,14 @@ def outcome(con, r, m):
             return "annulleret", "startede ikke"
         hit = bool(got["rank"] and got["rank"] <= cycling.MARKETS[r["market"]][1])
         return ("ramt" if hit == (r["selection"] == "ja") else "ikke ramt"), f"nr. {got['rank']}" if got["rank"] else "udgik"
+    if r["market"] in props.MARKETS:
+        got = con.execute("SELECT * FROM props WHERE match_id=? AND subject=? AND market=?", (m["id"], r["subject"], r["market"])).fetchone()
+        if not got or not got["done"]:  # tallene kommer som regel inden for et døgn; efter tre uger gør de det ikke
+            return ("annulleret", "tal mangler hos kilden") if m["date"] < (date.today() - timedelta(21)).isoformat() else None
+        if got["value"] is None:
+            return "annulleret", "kom ikke på banen"
+        v = got["value"]
+        return ("ramt" if (v > r["line"]) == (r["selection"] == "over") else "ikke ramt"), ("fik kort" if v else "intet kort") if r["market"] == "kort" else f"{v} assist{'s' if v != 1 else ''}"
     if r["subject"].startswith("fb|"):
         _, _, team, name = r["subject"].split("|", 3)
         got = con.execute("SELECT name, goals FROM scorers WHERE match_id=? AND team=?", (m["id"], team)).fetchall()
@@ -673,6 +729,9 @@ def snapshot(con, days=7):
                              for k, v in p["markets"].items()]
         if m["sport"] == "fodbold":
             jobs += [(p["player_id"], scorers.MARKET, .5, None, "over") for p in goal_squad(con, m)[0] if p["goals"] > 1]
+            for k in props.MARKETS:  # de fem mest sandsynlige på hvert hold er nok til at kontrollere modellen
+                for t in (m["home"], m["away"]):
+                    jobs += [(r["subject"], k, .5, None, "over") for r in [r for r in prop_rows(con, m["id"]) if r["market"] == k and r["team"] == t][:5]]
         for subject, market, line, odds, sel in jobs:
             try:
                 store(con, estimate(con, m["id"], subject, market, line, odds), sel, "auto", "INSERT OR REPLACE")
@@ -689,12 +748,16 @@ def priced(con, m):
     """{(emne, marked): {grænse: {bookmaker: {udfald: odds}}}} for en kamp. Kun komplette markeder, så marginen kan fjernes."""
     out = {}
     names = {p["name"]: p["player_id"] for p in goal_squad(con, m)[0]} if m["sport"] == "fodbold" else {}
-    for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
+    rows = con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)).fetchall()
+    known = prop_rows(con, m["id"]) if any(r["market"] in props.MARKETS for r in rows) else []
+    booked = {k: {p["name"]: p["subject"] for p in known if p["market"] == k} for k in props.MARKETS}
+    for r in rows:
         subject = r["subject"]
         if r["book"] not in BOOKS:
             continue
         if subject.startswith("navn|"):
-            hits = [pid for n, pid in names.items() if scorers.same(subject[5:], n) or scorers.same(n, subject[5:])]
+            pool = booked.get(r["market"], names)
+            hits = [pid for n, pid in pool.items() if scorers.fold(n) == scorers.fold(subject[5:])] or [pid for n, pid in pool.items() if scorers.same(subject[5:], n) or scorers.same(n, subject[5:])]
             if len(hits) != 1:
                 continue
             subject = hits[0]
@@ -755,6 +818,8 @@ def wording(m, e, o):
         return f"{e['label']} {verb.lower()} {'' if sel == 'ja' else 'ikke '}{rest}"
     if e["market"] == scorers.MARKET:
         return f"{e['label']} scorer" + ("" if sel == "over" else " ikke")
+    if e["market"] in props.MARKETS:
+        return f"{e['label']} {o['label'][0].lower() + o['label'][1:]}"
     title = e["title"]
     return f"{e['label']}: {side} {line} {title[0].lower() + title[1:]}"
 
@@ -774,6 +839,8 @@ def rank(con, days=RANK_DAYS):
         if m["sport"] == "fodbold":
             jobs += [(p["player_id"], scorers.MARKET, .5, None) for p in goal_squad(con, m)[0]]
         offers, sure, extra = priced(con, m), market_chances(con, m), []
+        # Kort og assists: spillere med i mindst 3 af holdets seneste 5 kampe og alle med odds.
+        jobs += [(r["subject"], r["market"], .5, None) for r in prop_rows(con, m["id"]) if r["recent"] >= 3 or (r["subject"], r["market"]) in offers]
         for (subject, market), lines in offers.items():  # andre grænser kommer kun med, når der er værdi
             for line, books in lines.items():
                 chance, n = sure.get((subject, market, line), ({}, 0))
@@ -789,7 +856,7 @@ def rank(con, days=RANK_DAYS):
             except Unavailable:
                 continue
             rows += [(today(), m["id"], subject, market, line, o["selection"], wording(m, e, o), round(o["p"], 5), round(o["lo"], 5),
-                      round(o["hi"], 5), e["confidence"], o.get("odds"), o.get("fair")) for o in e["options"]]
+                      round(o["hi"], 5), e["confidence"], o.get("odds"), o.get("fair")) for o in e["options"] if market not in props.MARKETS or o["selection"] == "over"]  # ingen tilbyder "får ikke kort"
     con.execute("DELETE FROM outcomes")
     con.executemany("INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     return len(rows)
@@ -884,8 +951,8 @@ def unit_record(con):
 
 def track_record(con):
     out = {}
-    for r in con.execute("SELECT subject, p, status FROM predictions WHERE kind='auto'"):
-        g = out.setdefault("Hold" if r["subject"] == "hold" else "Cykelryttere" if r["subject"].startswith("cy|") else "Målscorere i fodbold" if r["subject"].startswith("fb|") else "NFL-spillere", dict(saved=0, settled=0, _b=0, _p=0, hits=0))
+    for r in con.execute("SELECT subject, market, p, status FROM predictions WHERE kind='auto'"):
+        g = out.setdefault("Hold" if r["subject"] == "hold" else "Cykelryttere" if r["subject"].startswith("cy|") else {"kort": "Kort i fodbold", "assist": "Assists i fodbold"}.get(r["market"], "Målscorere i fodbold") if r["subject"].startswith("fb|") else "NFL-spillere", dict(saved=0, settled=0, _b=0, _p=0, hits=0))
         g["saved"] += 1
         if r["status"] in ("ramt", "ikke ramt"):
             y = r["status"] == "ramt"
@@ -970,6 +1037,9 @@ def search(con, q):
     found = [(sum(g["by"].get(n, 0) for g in gs), n, t, l) for (l, s, t), gs in data.games.items() if s == newest[l]
              for n in {n for g in gs for n in g["by"]} if q in fold(n) or scorers.fold(q) in scorers.fold(n)]
     out += [dict(kind="spiller", key=scorers.player_id(l, t, n), label=n, sub=f"{t}, {l}") for _, n, t, l in sorted(found, reverse=True)[:8]]
+    shown = {o["key"] for o in out}
+    out += [dict(kind="spiller", key=r["subject"], label=r["name"], sub=f"{r['team']}, {r['subject'].split('|')[1]}") for r in con.execute("SELECT subject, name, team, MAX(games) FROM props GROUP BY subject ORDER BY 4 DESC, name")
+            if r["subject"] not in shown and (q in fold(r["name"]) or scorers.fold(q) in scorers.fold(r["name"]))][:8]
     out = out[:14]
     out += [dict(kind="kamp", key=m["id"], label=m["home"], sub=f"WorldTour, {m['season']}") for m in upcoming(con, sport="cykling") if q in fold(m["home"])][:4]
     races = race_data(con)

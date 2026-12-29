@@ -133,5 +133,5 @@ def backtest(events, lines, market):
     new = ~old
     flat = 1 - np.exp(-F[new, 7] * F[new, 6])
     rep = evaluate(chance(F[new], prm), y[new], ids[new], {"ligaens gennemsnit": flat, "spillerens eget gennemsnit": own[new]})
-    rep.update(group="Fodbold, spillere", label=f"{'Får kort' if market == 'kort' else 'Laver assist'}, hvis spilleren er på banen", line=.5, start=str(day[new].min())[:10], end=str(day[new].max())[:10])
+    rep.update(group="Fodbold, spillere", label=f"{'Får kort' if market == 'kort' else 'Laver assist'}, hvis spilleren er på banen", line=.5, start=min(day[new])[:10], end=max(day[new])[:10])
     return asdict(prm), rep

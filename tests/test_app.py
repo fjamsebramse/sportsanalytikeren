@@ -918,3 +918,108 @@ def test_player_stats_are_collected_once_and_kept_apart(tmp_path, monkeypatch):
     assert con.execute("SELECT COUNT(*), SUM(cards), SUM(assists) FROM lines").fetchone()[:] == (21, 2, 2)
     con.close()
     assert sd.path().parent != db.DB_PATH.parent  # ligger ikke sammen med den database, som udgives
+
+
+# ---------- Kort og assists (opdigtede testdata) ----------
+@pytest.fixture
+def props_db(tmp_path, monkeypatch):
+    import random
+    from app import props, service
+    from app.sources import spillerdata as sd
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "sport.db")
+    monkeypatch.setattr(service, "today", lambda: "2026-12-29")
+    monkeypatch.setattr(db, "now", lambda: "2026-12-29T12:00:00+00:00")
+    db.init()
+    rnd, teams_, day = random.Random(1), [f"Hold {chr(65 + i)}" for i in range(16)], date(2026, 8, 15)
+    n = 0
+    with db.connect() as con, sd.connect() as raw:
+        for week in range(16):
+            order = teams_[week % 16:] + teams_[:week % 16]
+            for a, b in zip(order[::2], order[:0:-2]):
+                n += 1
+                con.execute("INSERT INTO matches(id,source,sport,league,season,date,round,home,away,home_goals,away_goals) VALUES(?,'t','fodbold','Premier League','2026-27',?,1,?,?,1,0)", (f"m{n}", day.isoformat(), a, b))
+                raw.execute("INSERT INTO events VALUES(?,?,?,?,?,1)", (str(n), "Premier League", f"{day}T14:00:00Z", a, b))
+                for t in (a, b):
+                    for j in range(14):
+                        raw.execute("INSERT INTO lines VALUES(?,?,?,?,?,?,?,?,?)", (str(n), t + str(j), f"{t} Spiller{j}", t[-1], "F" if j > 9 else "CD-L", 1, 90 if j < 9 else 40,
+                                                                                   int(rnd.random() < (.8 if j == 0 else .1)), int(j == 1 and rnd.random() < .6)))
+            day += timedelta(8)
+        con.execute("INSERT INTO matches(id,source,sport,league,season,date,round,home,away) VALUES('ny','t','fodbold','Premier League','2026-27','2026-12-30',17,'Hold A','Hold B')")
+        con.execute("INSERT INTO scorers VALUES('m1',?,'H. Spiller0',1,0)", (con.execute("SELECT home FROM matches WHERE id='m1'").fetchone()[0],))
+        raw.commit()
+        con.commit()
+        assert sd.assess(con, lambda *a: None, date(2026, 12, 29)) > 40
+    raw.close()
+    return sd
+
+
+def test_props_find_the_right_players(props_db):
+    from app import service
+    with db.connect() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM props WHERE match_id='ny'")]
+        card = {r["name"]: r["p"] for r in rows if r["market"] == "kort"}
+        assist = {r["name"]: r["p"] for r in rows if r["market"] == "assist"}
+        assert max(card, key=card.get) in ("Hold A Spiller0", "Hold B Spiller0") and card["Hold A Spiller0"] > 2 * card["Hold A Spiller5"]
+        assert max(assist, key=assist.get) in ("Hold A Spiller1", "Hold B Spiller1")
+        assert all(r["lo"] <= r["p"] <= r["hi"] for r in rows)
+        d = service.match_detail(con, "ny")
+        who = next(p for p in d["players"] if p["name"] == "Hold A Spiller0")
+        assert who["props"]["kort"]["games"] == 16 and "propline" in d["sources"] and d["props_reason"] is None
+        e = service.estimate(con, "ny", who["player_id"], "kort", .5)
+        assert [o["label"] for o in e["options"]] == ["Får kort", "Får ikke kort"] and e["source"] == "PropLine" and abs(sum(o["p"] for o in e["options"]) - 1) < 1e-9
+        assert service.player_page(con, who["player_id"])["props"]
+        # Toplisten tager kun "ja", og bookmakerens navn findes.
+        con.execute("INSERT INTO prices VALUES('ny','navn|Spiller0','kort',.5,'over','unibet',2.5,?)", (db.now(),))
+        con.execute("INSERT INTO prices VALUES('ny','navn|Hold A Spiller0','kort',.5,'over','unibet',2.4,?)", (db.now(),))
+        service.rank(con)
+        got = con.execute("SELECT text, selection FROM outcomes WHERE market='kort'").fetchall()
+        assert "Hold A Spiller0 får kort" in {r["text"] for r in got} and {r["selection"] for r in got} == {"over"}
+        assert [i for i in service.prices(con)["items"] if i[2] == "kort"] == [["ny", who["player_id"], "kort", .5, "over", "Unibet (international)", 2.4, None]]
+
+
+def test_other_spellings_of_a_team_are_joined(props_db):
+    events, _ = props_db.load()
+    first = next(e for e in events if e["home"] == "Hold C")
+    with db.connect() as con:
+        out, strange = props_db.rename(con, [first | dict(home="Citys drenge"), first | dict(home="Citys drenge", start="2026-11-01T14:00:00Z")], date(2026, 12, 29))
+        assert not strange and {e["home"] for e in out} == {"Hold C"}
+        assert props_db.rename(con, [first | dict(home="X", away="Y")], date(2026, 12, 29)) == ([], [("Premier League", "X"), ("Premier League", "Y")])
+
+
+def test_props_are_settled_and_void_without_playing(props_db):
+    from app import service
+    with db.connect() as con, props_db.connect() as raw:
+        con.execute("UPDATE matches SET home_goals=1, away_goals=1 WHERE id='ny'")
+        # Målkilden skriver navnet kortere, men det er samme spiller.
+        assert con.execute("SELECT 1 FROM props WHERE subject='fb|Premier League|Hold A|H. Spiller0'").fetchone()
+        ask = lambda who, market: service.outcome(con, dict(subject=con.execute("SELECT subject FROM props WHERE match_id='ny' AND name=?", (f"Hold A Spiller{who}",)).fetchone()[0], market=market, line=.5, selection="over"), service.get_match(con, "ny"))
+        assert ask(0, "kort") is None  # facit er ikke hentet endnu
+        raw.execute("INSERT INTO events VALUES('ny1','Premier League','2026-12-30T14:00:00Z','Hold A','Hold B',1)")
+        for j, (c, a) in enumerate([(1, 0), (0, 2), (0, 0)]):
+            raw.execute("INSERT INTO lines VALUES('ny1',?,?,'A','',1,90,?,?)", (f"Hold A{j}", f"Hold A Spiller{j}", c, a))
+        raw.commit()
+        props_db.assess(con, lambda *a: None, date(2026, 12, 31))
+        assert ask(0, "kort") == ("ramt", "fik kort") and ask(1, "assist") == ("ramt", "2 assists") and ask(2, "kort") == ("ikke ramt", "intet kort")
+        assert ask(3, "kort") == ("annulleret", "kom ikke på banen")
+    raw.close()
+
+
+def test_props_never_use_the_match_itself():
+    from app import props
+    s = props.Season("cards", {("X", "A"): "A", ("X", "B"): "B"})
+    e = dict(id="1", league="X", start="2026-09-01T00:00:00Z", home="A", away="B")
+    row = lambda c: [dict(player="p", name="P", abbr="A", pos="F", minutes=90, cards=c)]
+    s.add(e, row(0))
+    before = s.features("X", "p", "B", True)
+    s.add(e, row(1))
+    assert s.features("X", "p", "B", True) != before and before[1] == 0
+    assert [props.group(x) for x in ("G", "CD-L", "LB", "CM-R", "DM", "AM-R", "F", "SUB", "")] == ["G", "D", "D", "M", "M", "F", "F", "", ""]
+
+
+def test_propline_card_and_assist_markets():
+    from app.sources import propline
+    ev = dict(home_team="A", away_team="B", bookmakers=[dict(key="unibet", markets=[
+        dict(key="player_cards", outcomes=[dict(name="Yes", description="Ao Tanaka", price=350)]),
+        dict(key="player_assists", outcomes=[dict(name="Yes", description="Ao Tanaka", price=600)]),
+        dict(key="player_assists", outcomes=[dict(name="2+ Assists", description="Ao Tanaka", price=6000)])])])
+    assert propline.parse(ev, "Premier League") == [("navn|Ao Tanaka", "kort", .5, "over", "unibet", 4.5), ("navn|Ao Tanaka", "assist", .5, "over", "unibet", 7.0)]

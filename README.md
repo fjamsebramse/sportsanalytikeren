@@ -55,12 +55,18 @@ kilderne nedenfor, og hver del har fortsat sin egen licens.
 | Superliga, A-League | Samme | Wikipedia |
 | Cykling, WorldTour | Vinder, top 3, top 10 i endagsløb og samlet klassement | Wikidata (startlister, placeringer), Wikipedia (kalender) |
 
-Ikke dækket, fordi ingen åben kilde klart må bruges: spillerstatistik i NBA, skud på mål, hjørnespark, opstillinger,
-kort og skader uden for NFL. Cykling dækker ikke etaper og løb uden for WorldTour.
+Kort (gult eller rødt) og assists pr. spiller vurderes i Premier League, LaLiga, Serie A og Bundesliga, når PropLine har tal for
+mindst 85 % af ligaens kampe. I A-League har kilden for få kampe, og Superligaen dækker den ikke. Modellen (`app/props.py`) er
+målt på anden halvdel af den aktuelle sæson, og chancen gælder, hvis spilleren kommer på banen.
+
+Ikke dækket, fordi ingen åben kilde klart må bruges: spillerstatistik i NBA, skud på mål, hjørnespark, opstillinger
+og skader uden for NFL. Cykling dækker ikke etaper og løb uden for WorldTour.
 
 ## Kilder og vilkår
 
-Alle kilder er gratis, uden nøgle, og må hentes automatisk.
+Alle kilder er gratis og må hentes automatisk. Kun PropLine kræver en nøgle og er ikke open source.
+PropLines kampstatistik må ikke udgives som datasæt. Rådata ligger derfor kun i GitHubs byggecache (`data/kampdata`), og den
+offentlige database har alene beregningerne. Forsvinder cachen, hentes sæsonen igen over en til to døgns kørsler.
 
 - **nflverse** (CC-BY-4.0): kildeangivelse kræves. Licensen er nflverse's egen; dele af data stammer oprindeligt fra
   NFL og Pro Football Reference, som har egne vilkår.
