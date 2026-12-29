@@ -1104,3 +1104,63 @@ def test_player_odds_are_tracked_apart_from_suggestions(client, monkeypatch):
         assert h["players"]["saved"] == 1 and h["total"]["saved"] == 0 and h["items"] == [] and h["old"] == 0
         con.execute("DELETE FROM tips")
         con.execute("DELETE FROM outcomes")
+
+
+# ---------- Spillerodds i NBA og NFL ----------
+def books_event(home, away, day, market, player, pid, line, prices):
+    return dict(id="1", home_team=home, away_team=away, commence_time=f"{day}T23:00:00+00:00", bookmakers=[dict(key=b, markets=[dict(key=market, line_type="main", outcomes=[
+        dict(name=n, description=who, player_id=i, point=line, price=o) for n, o in zip(("Over", "Under"), pair)])]) for b, who, i, pair in ((b, player if b != "unibet" else player + " Jr.", pid if b != "bovada" else None, pair) for b, pair in prices.items())])
+
+
+def test_player_lines_are_joined_across_books():
+    from app.sources import propline
+    e = books_event("Denver Nuggets", "Phoenix Suns", "2027-01-02", "player_points", "Tést P. Spiller", "nba:7", 24.5, dict(pinnacle=(-110, -120), draftkings=(-112, -108), bovada=(-110, -110), unibet=(105, -130)))
+    rows, names, _ = propline.athletes(propline.parse(e, "NBA"))
+    assert {r[0] for r in rows} == {"nb|nba:7"} and len(rows) == 8 and names["nb|nba:7"] == "Tést P. Spiller Jr."
+    e["bookmakers"] = [b for b in e["bookmakers"] if b["key"] != "unibet"]
+    assert propline.athletes(propline.parse(e, "NBA"))[0] == []  # ingen af brugerens bookmakere har grænsen
+    e = books_event("Buffalo Bills", "Miami Dolphins", "2027-01-02", "player_receptions", "D.J. Prøve", None, 3.5, dict(unibet=(105, -130)))
+    rows, _, strange = propline.athletes(propline.parse(e, "NFL"), {"00-1": "DJ Prøve", "00-2": "DJ Anden"})
+    assert {r[:3] for r in rows} == {("00-1", "receptions", 3.5)} and not strange
+    assert propline.athletes(propline.parse(e, "NFL"), {"00-2": "Xx Yy"})[2] == {"D.J. Prøve Jr."}
+
+
+def test_nba_player_odds_from_market_to_result(client):
+    import httpx
+    from datetime import date, timedelta
+    from app import nba
+    day, sid, body = (date.today() + timedelta(1)).isoformat(), "nb|nba:7", dict(subject="nb|nba:7", market="nba_point", line=24.5)
+    with db.connect() as con:
+        con.execute("DELETE FROM prices")
+        con.execute("INSERT INTO matches(id,source,sport,league,season,date,home,away) VALUES('NBATEST','x','nba','NBA','2026-27',?,'TESTHJEM','TESTUDE')", (day,))
+        for b, over, under in (("pinnacle", 1.9, 1.9), ("draftkings", 1.88, 1.92), ("fanduel", 1.92, 1.88), ("unibet", 2.1, 1.7)):
+            con.executemany("INSERT INTO prices VALUES('NBATEST',?,'nba_point',24.5,?,?,?,?)", [(sid, s, b, o, db.now()) for s, o in (("over", over), ("under", under))])
+        assert nba.refresh(con, {sid: "Test Spiller"}, service.BOOKS, service.MARKET) == 1
+        service.rank(con)
+        top = {r["selection"]: r for r in con.execute("SELECT * FROM outcomes WHERE match_id='NBATEST' AND subject=?", (sid,))}
+        assert top["over"]["p"] == pytest.approx(.5) and top["over"]["text"] == "Test Spiller: over 24,5 point"
+        assert [x[:5] for x in service.prices(con)["market"] if x[1] == sid] and service.log_units(con)
+        assert con.execute("SELECT units FROM tips WHERE match_id='NBATEST' AND method='marked'").fetchone()[0] >= 1
+        d = service.match_detail(con, "NBATEST")
+        assert d["players"][0]["markets"] == {"nba_point": 24.5} and "propline" in d["sources"]
+        con.execute("DELETE FROM prices")  # som i den offentliggjorte database
+    e = json.loads(web.handle("estimate", "POST", json.dumps(dict(match_id="NBATEST", **body)))[1])
+    assert e["options"][0]["p"] == pytest.approx(.5) and e["source"] == "PropLine"
+    assert "grænser (24,5)" in json.loads(web.handle("estimate", "POST", json.dumps(dict(match_id="NBATEST", **body | dict(line=20.5))))[1])["unavailable"]
+    assert web.handle("list", "POST", json.dumps(dict(match_id="NBATEST", selection="over", stake=10, price=2.1, **body)))[0]
+    stats = [dict(player_name=n, player_id=i, stat_type=k, stat_value=v) for n, i in [("Test Spiller", "nba:7")] + [(f"S{x}", None) for x in range(20)] for k, v in (("points", 30.), ("minutes", 31.))]
+
+    def answer(req):
+        if req.url.path.endswith("/scores"):
+            return httpx.Response(200, json=[dict(id="9", status="final", home_team="H", away_team="U", commence_time=f"{day}T23:00:00+00:00")])
+        return httpx.Response(200, json=dict(stats=stats))
+    with db.connect() as con, httpx.Client(transport=httpx.MockTransport(answer)) as c:
+        con.execute("UPDATE matches SET home_goals=100, away_goals=90 WHERE id='NBATEST'")
+        name = lambda n, league, known: dict(H="TESTHJEM", U="TESTUDE")[n]
+        assert nba.results(con, c, "https://x.test", {}, name, 0, lambda *_: None) == 1
+        service.settle(con)
+        assert tuple(con.execute("SELECT status, actual FROM predictions WHERE match_id='NBATEST'").fetchone()) == ("ramt", "30")
+        assert nba.outcome(con, dict(subject=sid, market="nba_point", line=30.5, selection="over"), dict(id="NBATEST", date=day))[0] == "ikke ramt"
+        for t in ("predictions", "tips", "unit_log", "outcomes", "nba_props"):
+            con.execute(f"DELETE FROM {t} WHERE match_id='NBATEST'")
+        con.execute("DELETE FROM matches WHERE id='NBATEST'")

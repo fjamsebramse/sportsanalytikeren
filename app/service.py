@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
-from . import cycling, db, players, props, scorers, teams
+from . import cycling, db, nba, players, props, scorers, teams
 from .stats import Unavailable, american, confidence, careful, devig
 
 _cache = {}
@@ -21,6 +21,8 @@ NEED = {"vinder": {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over
 
 
 def needed(m, market):
+    if market in nba.MARKETS or market in players.MARKETS:
+        return {"over", "under"}
     kind = market.split(":")[-1]
     return NEED[kind] | {"draw"} if kind == "vinder" and m["sport"] == "fodbold" else NEED[kind]
 
@@ -319,7 +321,7 @@ def squad(con, m):
 
 
 def player_estimate(con, m, pid, key, line, snap=None):
-    if key not in players.MARKETS:
+    if key not in players.MARKETS or m["sport"] != "nfl":
         raise ValueError("Ukendt marked")
     if line is None or line < 0 or line % 1 != .5 or line > 700:
         raise ValueError("Grænsen skal ende på ,5")
@@ -565,11 +567,11 @@ def estimate(con, match_id, subject, market, line=None, odds=None, snap=None):
         raise Unavailable("Kampen er begyndt eller spillet. Appen vurderer kun kommende kampe")
     if (m["sport"] == "cykling") != subject.startswith("cy|"):
         raise ValueError("Ukendt marked")
-    e = race_estimate(con, m, subject, market) if m["sport"] == "cykling" else team_estimate(con, m, market, line) if subject == "hold" else (prop_estimate if market in props.MARKETS else goal_estimate)(con, m, subject, market, line) \
+    e = race_estimate(con, m, subject, market) if m["sport"] == "cykling" else team_estimate(con, m, market, line) if subject == "hold" else nba.estimate(con, m, subject, market, line) if subject.startswith("nb|") and m["sport"] == "nba" else (prop_estimate if market in props.MARKETS else goal_estimate)(con, m, subject, market, line) \
         if subject.startswith("fb|") and m["sport"] == "fodbold" else player_estimate(con, m, subject, market, line, snap)
     few, many = e.pop("few"), e.pop("many")
     width = max(o["hi"] - o["lo"] for o in e["options"])
-    e.update(match={k: v for k, v in m.items() if k != "extra"}, market=market, source=", ".join(SOURCE_NAME[s] for s in (["propline"] if market in props.MARKETS else LEAGUE_SOURCES[m["league"]])),
+    e.update(match={k: v for k, v in m.items() if k != "extra"}, market=market, source=", ".join(SOURCE_NAME[s] for s in (["propline"] if market in props.MARKETS or market in nba.MARKETS else LEAGUE_SOURCES[m["league"]])),
              confidence=confidence(e["sample"], width, e["warnings"], few, many), margin=None)
     if m["sport"] == "cykling" and odds and odds[0] and not any(odds[1:]):
         # Bookmakere giver kun odds på "ja". Uden den anden side kan marginen ikke fjernes.
@@ -608,13 +610,16 @@ def match_detail(con, mid):
             out["players"] = squad(con, m)
             out["injury_report"] = con.execute("SELECT 1 FROM injuries WHERE season=? AND week=? LIMIT 1",
                                                (m["season"], m["round"])).fetchone() is not None
+        if m["sport"] == "nba":
+            out["players"] = nba.squad(con, m["id"])
+            out["sources"] = out["sources"] + ["propline"] * bool(out["players"])
         if m["sport"] == "fodbold":
             out["players"], out["player_reasons"] = goal_squad(con, m)
             out["players"] = add_props(con, m, out["players"])
             has = any(p.get("props") for p in out["players"])
             out["props_reason"] = None if has else props_missing(m)
             out["sources"] = out["sources"] + ["propline"] * has
-    out["player_markets"] = {k: v.label for k, v in players.MARKETS.items()} | {scorers.MARKET: scorers.LABEL} | {k: v[1] for k, v in props.MARKETS.items()}
+    out["player_markets"] = {k: v.label for k, v in players.MARKETS.items()} | {scorers.MARKET: scorers.LABEL} | {k: v[1] for k, v in props.MARKETS.items()} | {k: v[0] for k, v in nba.MARKETS.items()}
     return out
 
 
@@ -641,6 +646,8 @@ def outcome(con, r, m):
             return "annulleret", "startede ikke"
         hit = bool(got["rank"] and got["rank"] <= cycling.MARKETS[r["market"]][1])
         return ("ramt" if hit == (r["selection"] == "ja") else "ikke ramt"), f"nr. {got['rank']}" if got["rank"] else "udgik"
+    if r["market"] in nba.MARKETS:
+        return nba.outcome(con, r, m)
     if r["market"] in props.MARKETS:
         got = con.execute("SELECT * FROM props WHERE match_id=? AND subject=? AND market=?", (m["id"], r["subject"], r["market"])).fetchone()
         if not got or not got["done"]:  # tallene kommer som regel inden for et døgn; efter tre uger gør de det ikke
@@ -836,6 +843,8 @@ def rank(con, days=RANK_DAYS):
         if m["sport"] == "nfl":
             jobs += [(p["player_id"], k, .5 if k == "tds" else math.floor(v) + .5, None) for p in squad(con, m) if p["available"]
                      for k, v in p["markets"].items()]
+        if m["sport"] == "nba":
+            jobs += [(r["subject"], r["market"], r["line"], None) for r in nba.offered(con, m["id"])]
         if m["sport"] == "fodbold":
             jobs += [(p["player_id"], scorers.MARKET, .5, None) for p in goal_squad(con, m)[0]]
         offers, sure, extra = priced(con, m), market_chances(con, m), []
@@ -1013,6 +1022,8 @@ def team_page(con, name, league):
 
 
 def player_page(con, pid):
+    if pid.startswith("nb|"):
+        raise NotFound("Appen har ingen sider om NBA-spillere endnu")
     if pid.startswith("cy|"):
         return rider_page(con, pid)
     if pid.count("|") >= 3:

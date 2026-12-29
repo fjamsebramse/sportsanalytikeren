@@ -6,7 +6,7 @@ odds, og publish.py fjerner dem fra den database, som kan hentes.
 import os
 from datetime import date, datetime, timedelta, timezone
 
-from .. import db
+from .. import db, nba
 from ..service import BOOKS, MARKET
 from ..stats import american
 from .base import Source
@@ -23,6 +23,12 @@ NFL = dict(ARI="Arizona Cardinals", ATL="Atlanta Falcons", BAL="Baltimore Ravens
            TEN="Tennessee Titans", WAS="Washington Commanders")
 SHORT = {"Inter": "FC Internazionale Milano", "Inter Milan": "FC Internazionale Milano", "Bayern Munich": "FC Bayern München", "FC Cologne": "1. FC Köln", "Cologne": "1. FC Köln", "1. FC Cologne": "1. FC Köln",
          "Deportivo": "RC Deportivo La Coruña", "Deportivo La Coruna": "RC Deportivo La Coruña"}
+
+
+# Spillermarkeder med over og under. NFL vurderes af appens model, NBA af de andre bookmakere.
+PLAYER = {"NBA": {v[1]: k for k, v in nba.MARKETS.items()},
+          "NFL": dict(player_pass_yds="passing_yards", player_pass_tds="passing_tds", player_pass_attempts="attempts", player_rush_yds="rushing_yards",
+                      player_rush_attempts="carries", player_reception_yds="receiving_yards", player_receptions="receptions")}
 
 
 def team(name, league, known):
@@ -57,6 +63,8 @@ def parse(event, league, known=()):
                     out.append(("hold", f"{stat}:{total}", line, name.lower(), b["key"], odds))
                 elif mk["key"] == "spreads" and line is not None and side in ("home", "away"):
                     out.append(("hold", f"{stat}:handicap", line if side == "home" else -line + 0., side, b["key"], odds))
+                elif mk["key"] in PLAYER.get(league, {}) and who and name in ("Over", "Under") and line is not None and line % 1 == .5:
+                    out.append((f"sp|{o.get('player_id') or ''}|{who}", PLAYER[league][mk["key"]], line, name.lower(), b["key"], odds))
                 elif mk["key"] == "anytime_goal_scorer" and stat == "goals" and name not in ("No", "Under") and line in (None, .5):
                     player = who if name in ("Yes", "Over") else name
                     if player and side is None:
@@ -69,6 +77,42 @@ def parse(event, league, known=()):
     for r in out:
         first.setdefault(r[:5], r)
     return [r for r in first.values() if r[2] is None or r[2] * 2 == round(r[2] * 2)]  # kvarte asiatiske grænser kan modellen ikke vurdere
+
+
+def athletes(rows, squad=None):
+    """Saml bookmakernes stavemåder til én spiller. squad: {spiller-id: navn} for NFL-kampens hold; ellers bruges kildens id.
+    Kun grænser, som en af brugerens bookmakere har, beholdes. Returnerer (rækker, {emne: navn}, navne uden match)."""
+    ids, names, strange = {}, {}, set()
+    for r in rows:
+        if r[0].startswith("sp|"):
+            _, pid, who = r[0].split("|", 2)
+            if pid:
+                ids.setdefault(nba.key(who), pid)
+                if r[4] in BOOKS or pid not in names:
+                    names[pid] = who
+    by = {}
+    for pid, name in (squad or {}).items():
+        by.setdefault(nba.key(name), []).append(pid)
+
+    def subject(raw):
+        _, pid, who = raw.split("|", 2)
+        k = nba.key(who)
+        if squad is None:
+            pid = pid or ids.get(k) or k
+            names.setdefault(pid, who)
+            return f"nb|{pid}"
+        hits = by.get(k) or [p for x, ps in by.items() if x.split()[-1:] == k.split()[-1:] and x[:1] == k[:1] for p in ps]
+        if len(hits) == 1:
+            return hits[0]
+        strange.add(who)
+    out = {}
+    for r in rows:
+        s = subject(r[0]) if r[0].startswith("sp|") else r[0]
+        if s:
+            out.setdefault((s, *r[1:5]), (s, *r[1:]))
+    own = {r[:3] for r in out.values() if r[4] in BOOKS}
+    player = lambda r: r[1] in PLAYER["NFL"].values() or r[1] in nba.MARKETS
+    return [r for r in out.values() if not player(r) or r[:3] in own], {f"nb|{k}": v for k, v in names.items()}, strange
 
 
 def old(b, mk):
@@ -86,7 +130,7 @@ def match_of(event, league, known, upcoming):
 
 class PropLine(Source):
     def update(self, client, log=print):
-        head, rows, missing, failed = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], []
+        head, rows, missing, failed, names, strange = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], [], {}, set()
         end = (date.today() + timedelta(16)).isoformat()
         for league, sport in SPORTS.items():
             with db.connect() as con:
@@ -96,7 +140,7 @@ class PropLine(Source):
                                                 (league, league)) for t in m}
             if not upcoming:
                 continue
-            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("" if league in ("NBA", "NFL") else ",anytime_goal_scorer,player_cards,player_assists"),
+            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("," + ",".join(PLAYER[league]) if league in PLAYER else ",anytime_goal_scorer,player_cards,player_assists"),
                                                                         bookmakers=",".join([*BOOKS, *MARKET])))
             if r.status_code in (401, 403, 429):
                 raise RuntimeError(f"PropLine afviste nøglen eller kvoten er brugt (HTTP {r.status_code})")
@@ -111,6 +155,12 @@ class PropLine(Source):
                     continue
                 mid = match_of(e, league, known, upcoming)
                 if mid:
+                    if league in PLAYER:
+                        with db.connect() as con:
+                            squad = {p["player_id"]: p["name"] for p in con.execute("SELECT p.player_id, p.name FROM players p JOIN matches m ON p.team IN (m.home, m.away) WHERE m.id=?", (mid,))} if league == "NFL" else None
+                        got, who, odd = athletes(got, squad)
+                        names |= who
+                        strange |= odd
                     rows += [(mid, *x) for x in got]
                 else:
                     missing.append(f"{e['home_team']} – {e['away_team']}")
@@ -119,9 +169,11 @@ class PropLine(Source):
         with db.connect() as con:
             con.execute("DELETE FROM prices")
             con.executemany("INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?,?,?)", [(*r, db.now()) for r in rows])
+            n = nba.refresh(con, names, BOOKS, MARKET)
+        log(f"[propline] spillerodds: NFL {len({(r[0], r[1]) for r in rows if r[2] in PLAYER['NFL'].values()})} spillere, uden match {len(strange)}; NBA {len({(r[0], r[1]) for r in rows if r[2] in nba.MARKETS})} spillere, {n} grænser vurderet")
         log(f"[propline] {len(rows)} odds i {len({r[0] for r in rows})} kampe. Uden match: {missing or 'ingen'}. Fejlede: {failed or 'ingen'}")
         return bool(rows)
 
 
 SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds og beregninger på kampstatistik må vises på hjemmesider, men data må ikke udgives som datasæt. Ikke open source. Gratis plan. "
-                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med. Desuden kort, assists og spilletid pr. spiller i de fem andre fodboldligaer, som PropLine samler fra ESPN; appen viser kun beregninger på dem")
+                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med. Desuden spillerodds til fodbold, NBA og NFL og facit til de NBA-spillere, appen vurderer, samt kort, assists og spilletid pr. spiller i de fem andre fodboldligaer, som PropLine samler fra ESPN; appen viser kun beregninger på dem")
