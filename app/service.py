@@ -881,12 +881,13 @@ def units(odds, chance, books):
     return max(1, min(5 if books >= 6 else 4 if books >= 4 else 3, math.floor(50 * value / max(odds - 1, .5) + .5)))
 
 
-TIP = 2  # fra så mange units er et udfald et forslag. Markedet giver sjældent mere
+TIP = 1  # fra så mange units er et udfald et forslag
 
 
 def log_units(con):
     """Gem units før kampstart, så de kan holdes op mod facit. Odds gemmes ikke, kun den nødvendige træfsikkerhed i trin på 5 pp.
-    Undtagelsen er de få udfald med mindst TIP units: de er appens forslag og låses med odds og units, første gang de opstår."""
+    Undtagelsen er de få udfald med mindst TIP units: de er appens forslag og låses med odds og units, første gang de opstår.
+    Spillerodds findes kun på "ja", så markedets chance er ukendt. De bedste ifølge modellen gemmes for sig (metode 'spiller') som kontrol."""
     books, seen = {}, prices(con)
     if not seen["updated"] or datetime.now(timezone.utc) - datetime.fromisoformat(seen["updated"]) > timedelta(1):
         return 0
@@ -902,6 +903,9 @@ def log_units(con):
             continue
         con.execute("UPDATE tips SET last_odds=? WHERE match_id=? AND subject=? AND market=? AND line IS ? AND selection=? AND status='afventer'", (max(books[key])[0], *key))
         if key not in sure:
+            odds, book = max(books[key])
+            if r["subject"] != "hold" and 0 < r["p"] * odds - 1 <= .15:  # samme grænser som fanen Spillere
+                tips.append((db.now(), *key, r["text"], 1, round(r["p"], 4), odds, book, odds, "spiller", r["p"] * odds))
             continue
         (odds, book), (chance, count) = max(books[key]), sure[key]
         n = units(odds, chance, count)
@@ -931,11 +935,12 @@ def history(con):
     items = [dict(r) for r in con.execute("SELECT t.*, m.home, m.away, m.date, m.kickoff_utc, m.league, m.sport FROM tips t JOIN matches m ON m.id=t.match_id "
                                           "ORDER BY m.date DESC, m.kickoff_utc DESC, t.units DESC, t.text")]
     kinds = {"vinder": "Vinder", "total": "Samlet antal mål eller point", "handicap": "Handicap", "hjemme": "Et holds mål eller point", "ude": "Et holds mål eller point"}
-    by_units = lambda r: f"{r['units']} units"
+    players, items = [r for r in items if r["method"] == "spiller"], [r for r in items if r["method"] != "spiller"]
+    by_units = lambda r: f"{r['units']} unit{'s' if r['units'] > 1 else ''}"
     split = lambda f: [dict(name=k, **tip_sum([r for r in items if f(r) == k])) for k in sorted({f(r) for r in items}, reverse=f is by_units)]
     shown, items = items, [r for r in items if r["method"] == "marked"]
     old = [r for r in shown if r["method"] != "marked"]
-    return dict(least=TIP, items=shown, total=tip_sum(items), old=len(old), groups=([dict(title="Metode", rows=[
+    return dict(least=TIP, items=shown, players=tip_sum(players), total=tip_sum(items), old=len(old), groups=([dict(title="Metode", rows=[
         dict(name="Ny: mod markedet", **tip_sum(items)), dict(name="Gammel: modellen", **tip_sum(old))])] if old else []) + [
         dict(title="Units", rows=split(by_units)), dict(title="Sport", rows=split(lambda r: dict(fodbold="Fodbold", nba="NBA", nfl="NFL").get(r["sport"], r["sport"]))),
         dict(title="Type spil", rows=split(lambda r: kinds.get(r["market"].split(":")[-1], "Spillere")))])

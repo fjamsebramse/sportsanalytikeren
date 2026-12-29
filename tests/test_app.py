@@ -1087,3 +1087,20 @@ def test_old_one_unit_rows_are_set_aside_once(client, tmp_path):
     with db.connect() as con:
         assert count() == {2: 1, 1: 1}
         con.execute("DELETE FROM unit_log")
+
+
+def test_player_odds_are_tracked_apart_from_suggestions(client, monkeypatch):
+    m = next_match(client)
+    with db.connect() as con:
+        con.execute("DELETE FROM tips")
+        con.execute("DELETE FROM outcomes")
+        rows = [("a", .5, 2.1), ("b", .5, 1.9), ("c", .5, 3.)]  # +5 %, -5 % og mistænkeligt høj
+        for name, p, _ in rows:
+            con.execute("INSERT INTO outcomes VALUES('x',?,?,'maal',.5,'over',?,?,.4,.6,'middel',NULL,NULL)", (m["id"], f"fb|TEST|T|{name}", name, p))
+        monkeypatch.setattr(service, "prices", lambda con: dict(updated=db.now(), market=[], items=[[m["id"], f"fb|TEST|T|{n}", "maal", .5, "over", "TEST", o, None] for n, _, o in rows]))
+        service.log_units(con)
+        assert [tuple(r) for r in con.execute("SELECT text, units, odds, method FROM tips")] == [("a", 1, 2.1, "spiller")]
+        h = service.history(con)
+        assert h["players"]["saved"] == 1 and h["total"]["saved"] == 0 and h["items"] == [] and h["old"] == 0
+        con.execute("DELETE FROM tips")
+        con.execute("DELETE FROM outcomes")

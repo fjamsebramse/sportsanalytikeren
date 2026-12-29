@@ -43,7 +43,7 @@ if (WEB) {
     seen = Date.now();
     const fresh = await engine.ask({refresh: true});
     if (fresh) engine.ranking = null;
-    if (fresh && ["", "#/", "#/kilder", "#/min-liste", "#/mine-spil", "#/topliste"].includes(location.hash)) route();
+    if (fresh && ["", "#/", "#/kilder", "#/min-liste", "#/mine-spil", "#/topliste", "#/forslag", "#/spillerodds"].includes(location.hash)) route();
   });
 }
 engine.ask = m => new Promise((done, stop) => { const id = ++engine.n; engine.waiting.set(id, {done, stop}); engine.worker.postMessage({id, ...m}); });
@@ -221,9 +221,8 @@ function betForm(host, b, {title, odds, book, q, own}) {
   };
 }
 
-/* ---------- Topliste ---------- */
-const best = {sort: "", units: "0", priced: false, sport: "", days: "14", who: "", conf: "", only: localStorage.getItem("kun-ja") === "1"};
-async function toplist() {
+/* Alle udfald med de bedste odds (i[10] til i[13]), markedets chance (q) og units (u). */
+async function ranked() {
   const [d, own, books] = await Promise.all([api("outcomes"), api("list"), offers()]);
   // Odds, brugeren selv har gemt på et udfald, bruges, når kilden ingen har.
   const typed = new Map(own.items.filter(i => i.odds).reverse().map(i => [outcomeKey(i.match_id, i.subject, i.market, i.line, i.selection), i]));
@@ -232,13 +231,80 @@ async function toplist() {
     if (all) { const b = bestOffer(all); return [...i.slice(0, 10), b.odds, b.fair, b.book, all]; }
     return i[10] ? [...i, "Bookmaker"] : mine ? [...i.slice(0, 10), mine.odds, mine.fair, "Dine odds"] : i;
   }).map(i => { const q = books.sure.get(outcomeKey(...i.slice(0, 5))); return Object.assign(i, {q, u: units(i[10], q?.chance, q?.books)}); });
+  return {d, own, books, items};
+}
+const begun = m => m.kickoff_utc && new Date(m.kickoff_utc) <= new Date();
+const where = m => `${m.away ? esc(versus(m)) : esc(m.home)}<br>${esc(m.league)}, ${nice(localDay(m)).toLowerCase()}${kick(m) ? ` kl. ${kick(m)}` : ""}`;
+const spot = ([id, subject, market, line]) => esc([url("kamp", id), subject, market, line ?? ""].map((x, n) => n ? encodeURIComponent(x) : x).join("/"));
+const facts = rows => `<dl class="facts">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+const playBox = (i, own, items) => `<div class="play">${playedLine(played(own.items, ...i.slice(0, 5)))}<button type="button" data-bet="${items.indexOf(i)}" aria-label="Spillet: ${esc(i[5])}">Spillet</button><div class="betbox"></div></div>`;
+function bindBets(el, items, own) {
+  el.addEventListener("click", e => {
+    const b = e.target.closest("[data-bet]");
+    if (!b) return;
+    const i = items[b.dataset.bet], [id, subject, market, line, sel] = i;
+    betForm(b.nextElementSibling, {match_id: id, subject, market, line, selection: sel}, {odds: i[10], book: ["Bookmaker", "Dine odds"].includes(i[12]) ? "" : i[12], q: i.q, own: own.items});
+  });
+}
+const checkedAt = books => books.size ? `Odds hentet ${stamp(books.updated)}.` : `Friske odds er ikke tilgængelige lige nu.${books.updated ? ` Senest hentet ${stamp(books.updated)}.` : ""}`;
+const soFar = (t, what) => t.settled ? `<b>${num(t.hits)} af ${num(t.settled)}</b> ${what} har ramt (${pct(t.hits / t.settled)}, ${pct(t.need)} giver nul). Resultat ${money(t.profit)} ved ${num(stake(), stake() % 1 ? 2 : 0)} kr. pr. unit.${t.settled < 200 ? " Det er for få til at konkludere noget." : ""}` : `${num(t.saved)} ${what} er registreret, men ingen er afgjort endnu. Metoden er altså ikke bevist.`;
+
+/* ---------- Bedste forslag ---------- */
+async function suggestions() {
+  const [{d, own, books, items}, h] = await Promise.all([ranked(), api("history")]), src = await sourceLine("propline", "nflverse", "openfootball", "openligadb", "wikipedia");
+  const good = items.filter(i => i.u.n && !begun(d.matches[i[0]])).sort((a, b) => b.u.n - a.u.n || b.u.k - a.u.k), games = new Map();
+  good.forEach(i => games.set(i[0], [...(games.get(i[0]) || []), i]));
+  const least = i => num(Math.ceil(101 / i.q.chance - 1e-9) / 100, 2);  // mindst 1 % værdi
+  const first = [...games.values()].map(g => g[0]), sum = first.reduce((s, i) => s + i.u.n, 0) * stake();
+  app.innerHTML = `<h1>Bedste forslag</h1><p class="sub">Spil, hvor Oddset, Unibet eller Bet25 betaler mere end markedet. ${checkedAt(books)}</p>
+  ${first.length ? `<p class="muted small" role="status">${num(first.length)} ${first.length === 1 ? "kamp" : "kampe"} med værdi. Indsats i alt, hvis du kun tager det bedste i hver kamp: ${kr(sum)}</p>
+  <div class="cards" id="tipsnow">${[...games.values()].map(([i, ...more]) => `<section class="card tip"><a class="head" href="${spot(i)}"><strong>${esc(i[5])}</strong><span class="muted small">${where(d.matches[i[0]])}</span></a>
+    ${unitLine(i.u)}${facts([[i[12], num(i[10], 2)], ["Spil kun til mindst", least(i)], ["Markedets chance", pct(i.q.chance, 1)], ["Værdi mod markedet", signed(i.q.chance * i[10] - 1, "%")]])}${playBox(i, own, items)}
+    ${more.length ? `<details class="filter"><summary>Også værdi i samme kamp (${more.length})</summary><p class="small muted">Udfald i samme kamp hænger ofte sammen. Vælg helst kun ét, ellers er det reelt ét større spil.</p>${more.map(o => `<div class="also"><a href="${spot(o)}">${esc(o[5])}</a><span class="small muted">Odds ${num(o[10], 2)} hos ${esc(o[12])}, mindst ${least(o)}. ${o.u.n} ${o.u.n === 1 ? "unit" : "units"}, værdi ${signed(o.q.chance * o[10] - 1, "%")}.</span>${playBox(o, own, items)}</div>`).join("")}</details>` : ""}</section>`).join("")}</div>`
+    : `<section class="empty"><p>Ingen spil med værdi lige nu.</p><p class="muted">Det er normalt. ${books.size ? "Bookmakerne betaler sjældent mere end markedet." : "Appen foreslår ikke spil ud fra gamle odds."} Kig igen senere. Odds hentes cirka hver 3. time.</p></section>`}
+  <section><h2>Holder forslagene?</h2><p>${soFar(h.total, "forslag")} <a href="#/historik">Se historikken</a></p></section>
+  <p class="small muted">Værdien er regnet mod Pinnacle og mindst to andre bookmakere eller børser. Er oddset faldet under "Spil kun til mindst", er værdien væk. Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
+  if ($("#tipsnow")) bindBets($("#tipsnow"), items, own);
+}
+
+/* ---------- Bedste spillerodds ---------- */
+const KINDS = {"": "Alle", maal: "Målscorere", assist: "Assists", kort: "Kort"};
+const star = {kind: "", shown: 20};
+async function playerOdds() {
+  const [{d, own, books, items}, h] = await Promise.all([ranked(), api("history")]), src = await sourceLine("propline", "openfootball", "openligadb", "wikipedia");
+  const all = items.filter(i => i[1] !== "hold" && i[13] && !begun(d.matches[i[0]])).map(i => Object.assign(i, {v: i[6] * i[10] - 1})).sort((a, b) => b.v - a.v);
+  const weight = i => i.v / Math.max(i[10] - 1, .5);  // som units: samme værdi tæller mest ved lave odds, hvor chancen er mindst usikker
+  app.innerHTML = `<h1>Bedste spillerodds</h1><p class="sub">De spillerodds, der er bedst ifølge modellen. ${checkedAt(books)}</p>
+  <div id="kind">${chips("Type", KINDS, star.kind)}</div><div id="out"></div>
+  <section><h2>Holder de?</h2><p>${soFar(h.players, "spillerodds")} Appen registrerer selv dem med en værdi fra 0 til 15 % og regner med 1 unit på hver.</p></section>
+  ${fold("Sådan læser du listen", `<p>Bookmakerne sætter kun odds på, at det sker, ikke på at det ikke sker. Derfor kan markedets chance ikke beregnes, og appen giver ikke units. Værdien bygger alene på modellen, som ikke har slået bookmakerne i test.</p><p>Odds med værdi står først. Ved samme værdi kommer lave odds før høje, fordi små chancer er mest usikre.</p><p>Er værdien over 15 %, mangler modellen oftest viden, fx om en skade, et klubskifte eller en ny rolle. De odds står for sig selv.</p><p>Modellen ved ikke, om spilleren er på holdet. Mange bookmakere giver indsatsen retur, hvis spilleren ikke kommer på banen, men for målscorere tæller appen det som ikke ramt.</p><p>Der er odds på målscorere og assists i Premier League, LaLiga, Serie A og Bundesliga og på kort i Premier League. Spillerodds til NBA, NFL, Superligaen, A-League og cykling er ikke tilgængelige i appen.</p>`)}
+  <p class="small muted">Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
+  const row = (i, n) => `<li><a href="${spot(i)}"><span class="no">${n + 1}</span><span class="t"><strong>${esc(i[5])}</strong><span class="muted small">${where(d.matches[i[0]])}</span></span><span class="p"><b>${num(i[10], 2)}</b><span class="muted small">odds</span></span>
+    <span class="wide">${facts([["Værdi ifølge modellen", signed(i.v, "%")], ["Modellens chance", chance(i[6])], ["Skal ramme", pct(1 / i[10], 1)], ["Usikkerhed", `${chance(i[7])} til ${chance(i[8])}`]])}</span><span class="foot small muted">${esc(i[12])}${conf(i[9])}</span></a>${playBox(i, own, items)}</li>`;
+  const draw = () => {
+    const rows = all.filter(i => !star.kind || i[2] === star.kind), odd = rows.filter(i => i.v > .15), plus = rows.filter(i => i.v > 0 && i.v <= .15).sort((a, b) => weight(b) - weight(a)), list = [...plus, ...rows.filter(i => i.v <= 0)];
+    $("#out").innerHTML = rows.length ? `<p class="note">${plus.length ? `${num(plus.length)} af ${num(rows.length)} odds har værdi ifølge modellen uden at være mistænkeligt høje.` : `Ingen af de ${num(rows.length)} odds har troværdig værdi ifølge modellen. Listen viser dem, der er tættest på.`} Et typisk odds her ligger på ${signed(rows[Math.floor(rows.length / 2)].v, "%", 0)}. Brug mest listen som analyse.</p>
+      <ol class="rank">${list.slice(0, star.shown).map(row).join("")}</ol>${list.length > star.shown ? `<button id="more" class="wide-btn">Vis 20 mere</button>` : ""}
+      ${odd.length ? fold(`Mistænkeligt høje odds (${num(odd.length)})`, `<p>Modellen ser over 15 % værdi. Det skyldes oftest, at den mangler viden, så spil ikke på dem uden at undersøge hvorfor.</p><ol class="rank">${odd.map(row).join("")}</ol>`) : ""}`
+      : `<section class="empty"><p>Ingen spillerodds lige nu.</p><p class="muted">Odds på spillere kommer typisk få dage før kampen og hentes cirka hver 3. time.</p></section>`;
+    if ($("#more")) $("#more").onclick = () => { star.shown += 20; draw(); };
+  };
+  bindChips($("#kind"), v => { star.kind = v; star.shown = 20; draw(); });
+  bindBets($("#out"), items, own);
+  draw();
+}
+
+/* ---------- Topliste ---------- */
+const best = {sort: "", units: "0", priced: false, sport: "", days: "14", who: "", conf: "", only: localStorage.getItem("kun-ja") === "1"};
+async function toplist() {
+  const {d, own, books, items} = await ranked();
   const versusOdds = (p, odds, fair, from, all, q) => { if (!odds) return `<span class="bm small muted">Bookmakerodds: ikke tilgængelig</span>`;
     const list = all?.length > 1 ? `<span class="all">${all.map(x => `${esc(x.book)} ${num(x.odds, 2)}`).join(" · ")}</span>` : "", cell = (k, v) => `<span><small>${esc(k)}</small><b>${v}</b></span>`;
     if (q) return `<span class="bm small">${cell(from, num(odds, 2))}${cell("Markedets chance", pct(q.chance, 1))}${cell("Skal ramme", pct(1 / odds, 1))}${cell("Værdi mod markedet", signed(q.chance * odds - 1, "%"))}${list}</span>`;
     const ev = p * odds - 1;
     return `<span class="bm small"><span><small>${esc(from)}</small><b>${num(odds, 2)}</b></span><span><small>${fair ? "Bookmakers chance" : "Inkl. margin"}</small><b>${pct(fair || 1 / odds)}</b></span><span><small>Forskel</small><b>${signed(p - (fair || 1 / odds), "pp")}</b></span><span><small>Værdi ifølge modellen</small><b>${signed(ev, "%")}</b></span>${list}</span>`; };
   const notes = (line, market) => PROPS.includes(market) ? `<span class="foot small muted">Gælder, hvis spilleren kommer på banen.${market === "kort" ? " Gult eller rødt kort." : ""}</span>` : line != null && line % 1 === 0 ? `<span class="foot small muted">Ender det præcis på grænsen, får du indsatsen retur. Procenten gælder, når det ikke sker.</span>` : "";
-  app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""}${books.size ? ` Odds hentet ${stamp(books.updated)}.` : ""} <a href="#/historik">Se tidligere forslag</a></p>
+  app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""}${books.size ? ` Odds hentet ${stamp(books.updated)}.` : ""} <a href="#/forslag">Se kun de bedste</a> eller <a href="#/historik">tidligere forslag</a></p>
   <div id="sport">${chips("Sport", SPORTS, best.sport)}</div>
   <div id="sort">${chips("Sortér", {"": "Højeste chance", units: "Flest units"}, best.sort)}</div>
   <label class="switch"><input type="checkbox" id="only"${best.only ? " checked" : ""}><span>Skjul udfald med "ikke" og "under"</span></label>
@@ -266,12 +332,7 @@ async function toplist() {
       ${rows.length > shown ? `<button id="more" class="wide-btn">Vis 50 mere</button>` : ""}` : `<section class="empty"><p>${d.items.length ? "Ingen udfald passer til filtrene." : "Der er ingen beregnede udfald lige nu."}</p><p class="muted">${+best.units ? "Det er normalt, at der ikke er spil med værdi. Odds opdateres cirka hver 3. time." : best.priced ? "Kilderne har ingen bookmakerodds til disse udfald lige nu. Du kan indtaste odds på kampens side og gemme udfaldet. Så kommer sammenligningen med her." : best.sport === "cykling" ? "Cykelløb kommer med, når startlisten er offentliggjort, typisk få dage før start." : "Prøv en længere periode eller en anden sport."}</p></section>`;
     if ($("#more")) $("#more").onclick = () => { shown += 50; draw(); };
   };
-  $("#out").addEventListener("click", e => {
-    const b = e.target.closest("[data-bet]");
-    if (!b) return;
-    const i = items[b.dataset.bet], [id, subject, market, line, sel] = i;
-    betForm(b.nextElementSibling, {match_id: id, subject, market, line, selection: sel}, {odds: i[10], book: ["Bookmaker", "Dine odds"].includes(i[12]) ? "" : i[12], q: i.q, own: own.items});
-  });
+  bindBets($("#out"), items, own);
   const set = k => v => { best[k] = v; shown = 50; draw(); };
   bindChips($("#sport"), set("sport"));
   bindChips($("#sort"), set("sort"));
@@ -290,7 +351,7 @@ const past = {show: "", shown: 40};
 async function historyPage() {
   const d = await api("history"), t = d.total, src = await sourceLine("propline", "nflverse", "openfootball", "openligadb", "wikipedia"), roi = x => x.staked ? signed(x.profit / x.staked, "%") : "–";
   const rows = {"": "Alle", afventer: "Afventer", afgjort: "Afgjorte"};
-  app.innerHTML = `<h1>Historik</h1><p class="sub">Appen gemmer selv alle udfald med mindst ${d.least} units som forslag og henter resultatet. Odds og units er låst fra første gang, forslaget kom frem.${d.old ? ` Tallene gælder den nye metode, som sammenligner bookmakere. ${num(d.old)} forslag fra den gamle metode, hvor modellen gav units, er mærket og tælles for sig.` : ""}</p>
+  app.innerHTML = `<h1>Historik</h1><p class="sub">Appen gemmer selv alle udfald med mindst ${d.least} ${d.least === 1 ? "unit" : "units"} som forslag og henter resultatet. Odds og units er låst fra første gang, forslaget kom frem.${d.old ? ` Tallene gælder den nye metode, som sammenligner bookmakere. ${num(d.old)} forslag fra den gamle metode, hvor modellen gav units, er mærket og tælles for sig.` : ""}</p>
   <section><dl class="stats">${[["Hitrate", t.settled ? pct(t.hits / t.settled) : "–", t.settled ? `${num(t.hits)} af ${num(t.settled)}. ${pct(t.need)} giver nul` : "Ingen afgjort endnu"],
     ["Resultat", t.settled ? money(t.profit) : "–", `Ved ${num(stake(), stake() % 1 ? 2 : 0)} kr. pr. unit`], ["Afkast", roi(t), t.settled ? `Af ${money(t.staked).replace("+", "")} i indsats` : "Gevinst i forhold til indsats"], ["Afventer", num(d.items.filter(i => i.status === "afventer" && i.method === "marked").length), `Af ${num(t.saved)} forslag i alt`]]
     .map(([k, v, s]) => `<div><dt>${k}</dt><dd><b>${v}</b><small>${s}</small></dd></div>`).join("")}</dl>
@@ -305,7 +366,7 @@ async function historyPage() {
     list.splice(0, list.length, ...wait, ...list.filter(i => i.status !== "afventer"));
     const res = i => i.status === "afventer" ? "Afventer" : i.status === "annulleret" ? `Annulleret (${esc(i.actual)}), 0 kr.` : `${i.status === "ramt" ? "Ramt" : "Ikke ramt"} (${esc(i.actual)}), ${money(i.units * (i.status === "ramt" ? i.odds - 1 : -1))}`;
     $("#tips").innerHTML = list.length ? `<div class="cards">${list.slice(0, past.shown).map(i => `<section class="card"><div class="row"><div><strong>${esc(i.text)}</strong><div class="small">${link("kamp", i.match_id, versus(i))}<span class="muted">, ${esc(i.league)}, ${day(localDay(i))}</span></div></div><b class="pbig">${pct(i.p)}</b></div>
-      <p class="small muted">${i.units} units (${num(i.units * stake(), stake() % 1 ? 2 : 0)} kr.) til odds ${num(i.odds, 2)} hos ${esc(i.book)}, gemt ${stamp(i.created_at)}.${i.method === "model" ? " Gammel metode." : ""}${Math.abs(i.last_odds - i.odds) > .004 ? ` Senest hentede odds: ${num(i.last_odds, 2)}.` : ""}</p>
+      <p class="small muted">${i.units} ${i.units === 1 ? "unit" : "units"} (${num(i.units * stake(), stake() % 1 ? 2 : 0)} kr.) til odds ${num(i.odds, 2)} hos ${esc(i.book)}, gemt ${stamp(i.created_at)}.${i.method === "model" ? " Gammel metode." : ""}${Math.abs(i.last_odds - i.odds) > .004 ? ` Senest hentede odds: ${num(i.last_odds, 2)}.` : ""}</p>
       <span class="state ${{ramt: "hit", "ikke ramt": "miss"}[i.status] || ""}">${res(i)}</span></section>`).join("")}</div>${list.length > past.shown ? `<button id="more" class="wide-btn">Vis flere</button>` : ""}`
       : `<section class="empty"><p>${d.items.length ? "Ingen forslag her endnu." : "Der er ingen forslag endnu."}</p><p class="muted">Nye forslag gemmes automatisk, når appen opdaterer.</p></section>`;
     if ($("#more")) $("#more").onclick = () => { past.shown += 40; draw(); };
@@ -317,6 +378,7 @@ async function more() {
   const bad = (await upkeep(await api("status"))).filter(c => !c.ok).length;
   app.innerHTML = `<h1>Mere</h1><section class="list menu">
     <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
+    <a class="fix two" href="#/favoritter"><span class="t"><span>Favoritter</span><span class="muted small">Dine hold og spillere</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/mine-spil"><span class="t"><span>Mine spil</span><span class="muted small">Spil, du selv har markeret som spillet, med gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/historik"><span class="t"><span>Historik</span><span class="muted small">Appens forslag med resultat, hitrate og gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/model"><span class="t"><span>Modelkvalitet</span><span class="muted small">Se, hvor godt modellen har ramt i test og i praksis</span></span><span class="go" aria-hidden="true">›</span></a>
@@ -708,8 +770,8 @@ async function sourcesPage() {
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, mere: more, model, historik: historyPage, kilder: sourcesPage};
-const TAB = {"mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere"};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
+const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
