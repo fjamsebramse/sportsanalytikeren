@@ -69,7 +69,7 @@ def refresh():
     if changed and (not last or datetime.now(timezone.utc) - datetime.fromisoformat(last) > timedelta(hours=20)):
         backtest.run()
     with db.connect() as con:
-        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con) if changed else 0} gemt for de næste 7 dage")
+        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con) if changed else 0} gemt for de næste 7 dage, {service.rank(con)} udfald i toplisten")
         if not con.execute("SELECT COUNT(*) FROM backtests").fetchone()[0]:
             raise SystemExit("[web] ingen test af modellen; siden offentliggøres ikke")
 
@@ -149,7 +149,7 @@ def build(out, with_runtime=True):
         con.close()
         (out / "data" / "sport.db.gz").write_bytes(gzip.compress(slim.read_bytes(), 9, mtime=0))
     # Vises med det samme, mens telefonen gør beregningerne klar.
-    first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest")}
+    first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest", "outcomes")}
     (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), answers=first)), "utf-8")
     print(f"[web] {out}: {sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6:.1f} MB")
 

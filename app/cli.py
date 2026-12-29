@@ -26,7 +26,7 @@ def main():
     if cmd in ("setup", "backtest"):
         backtest.run()
     with db.connect() as con:
-        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con)} gemt for de næste 7 dage")
+        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con)} gemt for de næste 7 dage, {service.rank(con)} udfald i toplisten")
 
 
 if __name__ == "__main__":

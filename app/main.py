@@ -28,7 +28,7 @@ def update_sources():
             service.settle(con)
         if changed:
             with db.connect() as con:
-                print(f"[vurderinger] {service.snapshot(con)} gemt automatisk")
+                print(f"[vurderinger] {service.snapshot(con)} gemt automatisk, {service.rank(con)} udfald i toplisten")
 
 
 async def scheduler():
@@ -97,6 +97,14 @@ def api_matches(sport: str | None = None, league: str | None = None, date_from: 
                 date_to: str | None = None):
     with db.connect() as con:
         return service.upcoming(con, sport, league, date_from, date_to)[:150]
+
+
+@app.get("/api/outcomes")
+def api_outcomes():
+    with db.connect() as con:
+        if not con.execute("SELECT 1 FROM outcomes WHERE day=?", (service.today(),)).fetchone():
+            service.rank(con)
+        return service.outcomes(con)
 
 
 @app.get("/api/match")

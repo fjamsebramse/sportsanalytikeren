@@ -47,7 +47,7 @@ GET = {"status": service.status, "match": lambda con, id: service.match_detail(c
        "matches": lambda con, sport=None, league=None, date_from=None, date_to=None:
            service.upcoming(con, sport, league, date_from, date_to)[:150],
        "team": service.team_page, "player": lambda con, id: service.player_page(con, id),
-       "search": lambda con, q="": service.search(con, q), "list": service.my_list, "favorites": favorites, "backtest": backtests}
+       "search": lambda con, q="": service.search(con, q), "outcomes": service.outcomes, "list": service.my_list, "favorites": favorites, "backtest": backtests}
 POST = {"estimate": lambda con, **b: service.estimate(con, **b), "list": save, "favorites": toggle_favorite}
 
 

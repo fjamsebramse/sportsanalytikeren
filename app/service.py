@@ -165,6 +165,19 @@ def team_markets(con, m):
     return out, reasons
 
 
+_draws = {}
+
+
+def draws(R, games, stat, prm, m, noise):
+    """Bootstrap-svarene for en kamp. De er ens for alle kampens markeder og genbruges derfor."""
+    key = stat, repr(prm), m["home"], m["away"], tuple((g["id"], g["home_goals"], g["away_goals"]) for g in games)
+    if key not in _draws:
+        if len(_draws) > 20:
+            _draws.clear()
+        _draws[key] = list(R.bootstrap(games, stat, prm, m["home"], m["away"], noise))
+    return _draws[key]
+
+
 def team_estimate(con, m, key, line):
     stat, market = key.split(":")
     if stat != ("goals" if m["sport"] == "fodbold" else "points") or \
@@ -182,7 +195,7 @@ def team_estimate(con, m, key, line):
     probs = teams.probabilities(stat, mh, ma, R.over, prm, market, line)
     noise = np.random.default_rng(7).exponential(1, (200, len(games)))  # Bayesiansk bootstrap over sæsonens kampe
     sims = [list(teams.probabilities(stat, float(x), float(y), R.over, prm, market, line).values())
-            for x, y in R.bootstrap(games, stat, prm, m["home"], m["away"], noise)]
+            for x, y in draws(R, games, stat, prm, m, noise)]
     lo, hi = np.quantile(np.array(sims), (.1, .9), axis=0)
     h, a, dk = R.names[m["home"]], R.names[m["away"]], lambda v: f"{v:.1f}".replace(".", ",")
     name = teams.STAT_LABEL[stat]
@@ -353,7 +366,7 @@ def goal_estimate(con, m, pid, key, line):
     mu, share = R.expected(m["home"], m["away"])[side], float(scorers.shares(mine, prm)[name][0])
     noise = np.random.default_rng(7).exponential(1, (200, len(games)))
     col = {g["id"]: i for i, g in enumerate(games)}
-    mus = np.array([float(x[side]) for x in R.bootstrap(games, "goals", tprm, m["home"], m["away"], noise)])
+    mus = np.array([float(x[side]) for x in draws(R, games, "goals", tprm, m, noise)])
     rates = scorers.rate(mus, scorers.shares(mine, prm, noise[:, [col[g["id"]] for g in mine]])[name], prm)
     r = float(scorers.rate(mu, share, prm))
     p = float(scorers.chance(r, line))
@@ -628,6 +641,63 @@ def snapshot(con, days=7):
             except Unavailable:
                 pass
     return n
+
+
+RANK_DAYS = 14
+
+
+def wording(m, e, o):
+    """Udfaldet i almindeligt sprog, så det kan stå alene i toplisten."""
+    kind, sel, unit = e["market"].split(":")[-1], o["selection"], "mål" if m["sport"] == "fodbold" else "point"
+    line = "" if e["line"] is None else f"{e['line']:g}".replace(".", ",")
+    side = {"over": "over", "under": "under"}.get(sel)
+    if e["subject"] == "hold":
+        if kind == "vinder":
+            return "Uafgjort" if sel == "draw" else f"{m[sel]} vinder"
+        if kind == "handicap":
+            return f"{o['label']} (handicap)"
+        return f"{side.capitalize()} {line} {unit} i kampen" if kind == "total" else f"{m['home' if kind == 'hjemme' else 'away']}: {side} {line} {unit}"
+    if m["sport"] == "cykling":
+        verb, rest = cycling.MARKETS[e["market"]][0].split(" ", 1)
+        return f"{e['label']} {verb.lower()} {'' if sel == 'ja' else 'ikke '}{rest}"
+    if e["market"] == scorers.MARKET:
+        return f"{e['label']} scorer" + ("" if sel == "over" else " ikke")
+    title = e["title"]
+    return f"{e['label']}: {side} {line} {title[0].lower() + title[1:]}"
+
+
+def rank(con, days=RANK_DAYS):
+    """Beregn samtlige udfald i de kommende kampe til toplisten."""
+    rows = []
+    for u in upcoming(con, date_to=(date.today() + timedelta(days)).isoformat()):
+        m = get_match(con, u["id"])
+        if m["sport"] == "cykling":
+            jobs = [(r["id"], k, None) for r in race_detail(con, m)["riders"] for k in cycling.MARKETS]
+        else:
+            jobs = [("hold", t["key"], t["line"]) for t in team_markets(con, m)[0]]
+        if m["sport"] == "nfl":
+            jobs += [(p["player_id"], k, .5 if k == "tds" else math.floor(v) + .5) for p in squad(con, m) if p["available"]
+                     for k, v in p["markets"].items()]
+        if m["sport"] == "fodbold":
+            jobs += [(p["player_id"], scorers.MARKET, .5) for p in goal_squad(con, m)[0]]
+        for subject, market, line in jobs:
+            try:
+                e = estimate(con, m["id"], subject, market, line)
+            except Unavailable:
+                continue
+            rows += [(today(), m["id"], subject, market, line, o["selection"], wording(m, e, o), round(o["p"], 5), round(o["lo"], 5),
+                      round(o["hi"], 5), e["confidence"]) for o in e["options"]]
+    con.execute("DELETE FROM outcomes")
+    con.executemany("INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def outcomes(con):
+    """Toplisten fra høj til lav. Kampe, der er begyndt siden beregningen, er udeladt."""
+    ms = {m["id"]: {k: m[k] for k in ("id", "sport", "league", "date", "kickoff_utc", "home", "away")} for m in upcoming(con)}
+    rows = [r for r in con.execute("SELECT * FROM outcomes ORDER BY p DESC, text, match_id, line") if r["match_id"] in ms]
+    return dict(day=rows[0]["day"] if rows else None, days=RANK_DAYS, matches={r["match_id"]: ms[r["match_id"]] for r in rows},
+                items=[[r[k] for k in ("match_id", "subject", "market", "line", "selection", "text", "p", "lo", "hi", "confidence")] for r in rows])
 
 
 def track_record(con):

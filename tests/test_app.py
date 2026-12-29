@@ -198,6 +198,41 @@ def test_snapshot_and_settlement_rules(client):
         assert case("points:vinder", None, "home") == "ramt"
 
 
+def test_ranking_has_every_outcome_and_agrees_with_the_match_page(client):
+    with db.connect() as con:
+        seed_league(con, "Superliga", 14, 12, date.today() - timedelta(7 * 12))
+        seed_races(con)
+        race = service.upcoming(con, sport="cykling")[0]
+        n = service.rank(con, 30)
+        assert n == service.rank(con, 30)  # erstatter, dublerer ikke
+        d = service.outcomes(con)
+        assert len(d["items"]) == n
+        ps = [i[6] for i in d["items"]]
+        assert ps == sorted(ps, reverse=True) and all(0 <= i[7] <= i[6] <= i[8] <= 1 for i in d["items"])
+        assert {m["sport"] for m in d["matches"].values()} == {"nfl", "fodbold", "cykling"}
+        groups = {}
+        for mid, subject, market, line, sel, text, p, *_ in d["items"]:
+            assert text and "None" not in text
+            assert (mid, subject, market, line) not in groups or sel not in groups[mid, subject, market, line]
+            groups.setdefault((mid, subject, market, line), {})[sel] = p
+        for (mid, subject, market, line), got in groups.items():
+            assert sum(got.values()) == pytest.approx(1, abs=1e-4)
+            if mid != race["id"] or subject == "cy|R1":
+                e = service.estimate(con, mid, subject, market, line)
+                assert got == {o["selection"]: round(o["p"], 5) for o in e["options"]}
+        # Alle hold, spillere og ryttere på kampens side er med.
+        for mid, m in d["matches"].items():
+            page = service.match_detail(con, mid)
+            want = {r["id"] for r in page["riders"]} if m["sport"] == "cykling" else {"hold"} | {q["player_id"] for q in page["players"] if q.get("available", True)}
+            assert want == {k[1] for k in groups if k[0] == mid}
+        texts = {i[5] for i in d["items"]}
+        assert "Uafgjort" in texts and any(x.endswith(" vinder") for x in texts) and any("ikke" in x for x in texts)
+        # En kamp, der er gået i gang, forsvinder fra listen.
+        gone = next(mid for mid, m in d["matches"].items() if m["sport"] == "nfl")
+        con.execute("UPDATE matches SET home_goals=1, away_goals=0 WHERE id=?", (gone,))
+        assert gone not in service.outcomes(con)["matches"]
+
+
 def seed_league(con, league, rounds, played, start, seed_=5):
     rnd = random.Random(seed_)
     for r in range(rounds):
@@ -432,7 +467,8 @@ def test_web_answers_match_the_server(client):
     m = next_match(client)
     d = client.get("/api/match", params={"id": m["id"]}).json()
     est = dict(match_id=m["id"], subject="hold", market="points:vinder", odds=[1.9, 1.9])
-    paths = ["matches?sport=nfl", "status", "backtest", "list", "favorites", "search?q=test", f"match?id={m['id']}",
+    client.get("/api/outcomes")  # serveren beregner selv listen første gang
+    paths = ["matches?sport=nfl", "outcomes", "status", "backtest", "list", "favorites", "search?q=test", f"match?id={m['id']}",
              f"player?id={d['players'][0]['player_id']}", "match?id=findes-ikke"]
     for p in paths:
         ok, got = web.handle(p)

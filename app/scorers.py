@@ -2,6 +2,7 @@
 
 Kilderne har ingen opstillinger. Sandsynligheden gælder derfor uanset, om spilleren kommer på banen.
 """
+import functools
 import json
 import re
 import unicodedata
@@ -28,6 +29,7 @@ class Params:
 
 
 # ---------- Navne ----------
+@functools.lru_cache(20000)
 def fold(s):
     s = s.lower().translate(str.maketrans({"ø": "o", "æ": "ae", "ı": "i", "ł": "l", "đ": "d", "ß": "ss", "ð": "d"}))
     s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))

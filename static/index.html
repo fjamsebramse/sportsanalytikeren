@@ -2,24 +2,29 @@
 <html lang="da">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Sportsanalytikeren</title>
 <link rel="icon" href="static/icon-192.png">
 <link rel="apple-touch-icon" href="static/icon-180.png">
 <link rel="manifest" href="static/manifest.json">
-<meta name="theme-color" content="#1d4f91">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme:dark)">
 <link rel="stylesheet" href="static/style.css">
 <script>const t=localStorage.getItem("tema");if(t)document.documentElement.dataset.theme=t</script>
 </head>
 <body>
 <header>
   <a class="brand" href="#/">Sportsanalytikeren</a>
-  <nav aria-label="Hovedmenu">
-    <a href="#/">Kampe</a><a href="#/min-liste">Min liste</a><a href="#/favoritter">Favoritter</a><a href="#/model">Modelkvalitet</a><a href="#/kilder">Status</a>
-  </nav>
-  <div class="search"><input id="q" type="search" placeholder="Søg hold, løb eller udøver" aria-label="Søg hold, løb eller udøver" autocomplete="off"><div id="hits" hidden></div></div>
-  <button id="theme" type="button">Mørk</button>
+  <div class="search"><input id="q" type="search" placeholder="Søg" aria-label="Søg hold, løb eller udøver" autocomplete="off"><div id="hits" hidden></div></div>
+  <button id="theme" type="button" aria-label="Skift mellem lyst og mørkt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button>
 </header>
+<nav aria-label="Hovedmenu">
+  <a href="#/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>Kampe</a>
+  <a href="#/topliste"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Topliste</a>
+  <a href="#/min-liste"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-4-5 4z"/></svg>Min liste</a>
+  <a href="#/favoritter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l2.5 5.1 5.5.8-4 3.9 1 5.6-5-2.7-5 2.7 1-5.6-4-3.9 5.5-.8z"/></svg>Favoritter</a>
+  <a href="#/mere"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>Mere</a>
+</nav>
 <main id="app" tabindex="-1"></main>
 <footer><strong>18+</strong> Alle sandsynligheder er estimater, ikke garantier. Spil kun for beløb, du har råd til at tabe. Hjælp: <a href="https://www.stopspillet.dk" rel="noreferrer">StopSpillet</a> og <a href="https://www.rofus.nu" rel="noreferrer">ROFUS</a>.</footer>
 <div id="tip" role="status" hidden></div>

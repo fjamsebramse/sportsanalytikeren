@@ -41,7 +41,9 @@ if (WEB) {
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden || !engine.ready || Date.now() - seen < 30 * 60e3) return;
     seen = Date.now();
-    if (await engine.ask({refresh: true}) && ["", "#/", "#/kilder", "#/min-liste"].includes(location.hash)) route();
+    const fresh = await engine.ask({refresh: true});
+    if (fresh) engine.ranking = null;
+    if (fresh && ["", "#/", "#/kilder", "#/min-liste", "#/topliste"].includes(location.hash)) route();
   });
 }
 engine.ask = m => new Promise((done, stop) => { const id = ++engine.n; engine.waiting.set(id, {done, stop}); engine.worker.postMessage({id, ...m}); });
@@ -51,6 +53,7 @@ async function compute(path, body, method) {
     if (s && path in s.answers && Date.now() - new Date(s.built) < 12 * 36e5) return s.answers[path];
     await engine.boot;
   }
+  if (path === "outcomes") return engine.ranking ||= engine.ask({path, method: "GET", body: null}).then(JSON.parse);
   return JSON.parse(await engine.ask({path, method: method || (body ? "POST" : "GET"), body: body ? JSON.stringify(body) : null}));
 }
 /* Svar til en side, brugeren har forladt, kasseres. Ellers kunne den gamle side overskrive den nye. */
@@ -101,38 +104,104 @@ async function upkeepNote(st) {
   return bad.length ? `<div class="note"><p><strong>Kræver din opmærksomhed: ${bad.map(c => esc(c.title.toLowerCase())).join(", ")}.</strong> <a href="#/kilder">Se, hvad du skal gøre</a></p></div>` : "";
 }
 
+/* ---------- Fælles byggesten ---------- */
+const SPORTS = {"": "Alle", fodbold: "Fodbold", nfl: "NFL", nba: "NBA", cykling: "Cykling"};
+const chips = (name, options, on) => `<div class="chips" role="group" aria-label="${esc(name)}">${Object.entries(options).map(([k, v]) => `<button type="button" data-chip="${esc(k)}" aria-pressed="${String(k) === String(on)}">${esc(v)}</button>`).join("")}</div>`;
+const bindChips = (el, set) => el.querySelectorAll("[data-chip]").forEach(b => b.onclick = () => { el.querySelectorAll("[data-chip]").forEach(x => x.setAttribute("aria-pressed", x === b)); set(b.dataset.chip); });
+const fold = (title, html, open = false) => `<details class="fold"${open ? " open" : ""}><summary>${title}</summary><div>${html}</div></details>`;
+const conf = c => `<span class="conf ${{høj: "c3", middel: "c2", lav: "c1"}[c] || ""}">${esc(c[0].toUpperCase() + c.slice(1))} konfidens</span>`;
+// Næsten sikre udfald rundes aldrig op til 100 %.
+const top = p => p > .999 ? "over 99,9 %" : p < .001 ? "under 0,1 %" : pct(p, p > .9 || p < .1 ? 1 : 0);
+const plus = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString("sv-SE"); };
+const nice = d => d === plus(0) ? "I dag" : d === plus(1) ? "I morgen" : (s => s[0].toUpperCase() + s.slice(1))(day(d, {weekday: "long", day: "numeric", month: "long"}));
+
 /* ---------- Forside ---------- */
 const front = {sport: "", league: "", from: "", to: ""};
 async function home() {
-  app.innerHTML = `<h1>Kommende kampe og løb</h1><p class="sub">Vurderinger bygger på den aktuelle sæson, i cykling også på det seneste år. Tider er i din tidszone.</p>
-  <div class="fields">
-    <label>Sport<select id="sport"><option value="">Alle</option><option value="nfl">NFL</option><option value="fodbold">Fodbold</option><option value="nba">NBA</option><option value="cykling">Cykling</option></select></label>
-    <label>Liga<select id="league"></select></label>
-    <label>Fra dato<input type="date" id="from"></label><label>Til dato<input type="date" id="to"></label>
-  </div><div id="upkeep"></div><div id="out"></div>`;
+  app.innerHTML = `<h1>Kommende kampe</h1><div id="sport">${chips("Sport", SPORTS, front.sport)}</div>
+  <details class="filter"${front.league || front.from || front.to ? " open" : ""}><summary>Vælg liga eller datoer</summary><div class="fields">
+    <label>Liga<select id="league"></select></label><label>Fra dato<input type="date" id="from"></label><label>Til dato<input type="date" id="to"></label>
+  </div></details><div id="upkeep"></div><div id="out"></div>`;
   const leagues = () => { const l = front.sport ? LEAGUES[front.sport] : Object.values(LEAGUES).flat(); if (!l.includes(front.league)) front.league = ""; $("#league").innerHTML = `<option value="">Alle</option>${l.map(x => `<option>${x}</option>`).join("")}`; $("#league").value = front.league; };
+  let seq = 0;
   const draw = async () => {
-    const q = new URLSearchParams(Object.entries({sport: front.sport, league: front.league, date_from: front.from, date_to: front.to}).filter(([, v]) => v));
-    const [ms, st] = await Promise.all([api("matches?" + q), api("status")]);
-    if (!$("#out")) return; // brugeren er gået videre til en anden side
-    const groups = {};
-    for (const m of ms) (groups[localDay(m)] ||= []).push(m);
-    const stale = st.coverage.filter(c => c.stale && ms.some(m => m.league === c.league)).map(c => c.league);
-    const html = (stale.length ? `<div class="note"><p><strong>Nye resultater mangler for ${stale.join(", ")}.</strong> Kilden er bagud, så kampene kan ikke vurderes endnu. Appen prøver igen automatisk. <a href="#/kilder">Se dækning</a></p></div>` : "")
-      + `<section>${Object.entries(groups).map(([d, l]) => `<h2 class="day">${day(d, {weekday: "long", day: "numeric", month: "long", year: "numeric"})}</h2>${l.map(fixture).join("")}`).join("") || "Ingen kampe i perioden. Prøv andre datoer."}${ms.length === 150 ? '<p class="muted small">Viser de første 150 kampe. Vælg liga eller datoer for at se andre.</p>' : ""}</section>`
-      + await sourceLine(...new Set(st.coverage.filter(c => ms.some(m => m.league === c.league)).flatMap(c => c.sources)));
-    if ($("#out")) $("#out").innerHTML = html;
+    const ranking = api("outcomes").catch(() => null), mine = ++seq, q = new URLSearchParams(Object.entries({sport: front.sport, league: front.league, date_from: front.from, date_to: front.to}).filter(([, v]) => v));
+    const [ms, st, best] = await Promise.all([api("matches?" + q), api("status"), Promise.race([ranking, new Promise(r => setTimeout(r, 800))])]);
+    if (mine !== seq || !$("#out")) return; // brugeren er gået videre
+    const win = {}, groups = {};
+    const chances = r => { for (const [id, subject, market, , sel, , p] of r.items) if (subject === "hold" && market.endsWith(":vinder")) (win[id] ||= {})[sel] = p; };
+    if (best) chances(best);
+    for (const m of ms) ((groups[localDay(m)] ||= {})[m.league] ||= []).push(m);
+    const stale = st.coverage.filter(c => c.stale && ms.some(m => m.league === c.league)).map(c => c.league), days = Object.entries(groups);
+    const src = await sourceLine(...new Set(st.coverage.filter(c => ms.some(m => m.league === c.league)).flatMap(c => c.sources)));
+    if (mine !== seq || !$("#out")) return;
+    let shown = 3;
+    const show = () => {
+      $("#out").innerHTML = (stale.length ? `<div class="note"><p><strong>Nye resultater mangler for ${stale.join(", ")}.</strong> Kampene kan ikke vurderes endnu. Appen prøver igen automatisk. <a href="#/kilder">Se status</a></p></div>` : "")
+        + (days.slice(0, shown).map(([d, ls]) => `<h2 class="day">${nice(d)}</h2>${Object.entries(ls).map(([l, x]) => `<section class="list"><h3>${esc(l)}</h3>${x.map(m => fixture(m, win[m.id])).join("")}</section>`).join("")}`).join("") || `<section class="empty"><p>Ingen kampe i perioden.</p><p class="muted">Prøv en anden sport eller andre datoer.</p></section>`)
+        + (days.length > shown ? `<button id="more" class="wide-btn">Vis flere dage</button>` : ms.length === 150 ? '<p class="muted small">Viser de første 150 kampe. Vælg liga eller datoer for at se andre.</p>' : "")
+        + (Object.keys(win).length ? `<p class="muted small">Procenterne er modellens chance for sejr de næste 14 dage. X er uafgjort. Tider er i din tidszone.</p>` : "") + src;
+      if ($("#more")) $("#more").onclick = () => { shown += 4; show(); };
+    };
+    show();
+    // Kampene vises med det samme. Procenterne sættes på, når de er klar.
+    if (!best) ranking.then(r => { if (r && mine === seq && $("#out")) { chances(r); show(); } });
     const note = await upkeepNote(st);  // må ikke forsinke kampene
     if ($("#upkeep")) $("#upkeep").innerHTML = note;
   };
   leagues();
-  for (const [id, key] of [["sport", "sport"], ["league", "league"], ["from", "from"], ["to", "to"]]) {
-    $("#" + id).value = front[key];
-    $("#" + id).onchange = e => { front[key] = e.target.value; if (key === "sport") leagues(); draw().catch(fail); };
+  bindChips($("#sport"), s => { front.sport = s; leagues(); draw().catch(fail); });
+  for (const key of ["league", "from", "to"]) {
+    $("#" + key).value = front[key];
+    $("#" + key).onchange = e => { front[key] = e.target.value; draw().catch(fail); };
   }
   await draw();
 }
-const fixture = m => `<a class="fix" href="${esc(url("kamp", m.id))}"><span class="k">${kick(m)}</span><span class="t">${esc(versus(m))}</span><span class="r">${esc(m.league)}${m.round ? `, ${m.sport === "nfl" ? "uge" : "runde"} ${m.round}` : ""}</span></a>`;
+const odds3 = w => { const best = Math.max(...Object.values(w)); return `<span class="probs">${[["home", "1"], ["draw", "X"], ["away", "2"]].filter(([k]) => w[k] != null).map(([k, l]) => `<span class="${w[k] === best ? "best" : ""}"><small>${w.draw == null ? { home: "1", away: "2" }[k] : l}</small>${pct(w[k])}</span>`).join("")}</span>`; };
+const fixture = (m, w) => `<a class="fix${kick(m) ? "" : " two"}" href="${esc(url("kamp", m.id))}">${kick(m) ? `<span class="k">${kick(m)}</span>` : ""}<span class="t">${m.away ? `<span>${esc(m.home)}</span><span>${esc(m.away)}</span>` : `<span>${esc(m.home)}</span>`}</span>${w ? odds3(w) : '<span class="go" aria-hidden="true">›</span>'}</a>`;
+
+/* ---------- Topliste ---------- */
+const best = {sport: "", days: "14", who: "", conf: "", only: localStorage.getItem("kun-ja") === "1"};
+async function toplist() {
+  const d = await api("outcomes");
+  app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""}</p>
+  <div id="sport">${chips("Sport", SPORTS, best.sport)}</div>
+  <label class="switch"><input type="checkbox" id="only"${best.only ? " checked" : ""}><span>Skjul udfald med "ikke" og "under"</span></label>
+  <details class="filter"${best.who || best.conf || best.days !== "14" ? " open" : ""}><summary>Flere filtre</summary><div class="fields">
+    <label>Periode<select id="days"><option value="0">I dag</option><option value="2">3 dage</option><option value="6">7 dage</option><option value="14">14 dage</option></select></label>
+    <label>Type<select id="who"><option value="">Alle</option><option value="hold">Kampe og hold</option><option value="spiller">Spillere og ryttere</option></select></label>
+    <label>Konfidens<select id="conf"><option value="">Alle</option><option value="middel">Mindst middel</option><option value="høj">Kun høj</option></select></label></div></details>
+  <div id="out"></div>${fold("Sådan læser du listen", `<p>En høj procent betyder, at udfaldet er sandsynligt, ikke at det er et godt spil. Odds er tilsvarende lave. "Svarer til odds" er 1 delt med chancen: Først når bookmakeren giver mere, er der værdi ifølge modellen.</p><p>Modellen kender ikke skader i NBA og fodbold og ved ikke, om en målscorer er på holdet. De øverste udfald rammer derfor typisk lidt sjældnere, end procenten siger. Spillerlinjer ligger tæt på modellens forventning; andre grænser vælger du på kampens side.</p>`)}${await sourceLine("nflverse", "openfootball", "openligadb", "wikipedia", "wikidata")}`;
+  $("#days").value = best.days; $("#who").value = best.who; $("#conf").value = best.conf;
+  let shown = 50;
+  const draw = () => {
+    const until = plus(+best.days), rows = d.items.filter(([id, subject, , , sel, , , , , c]) => {
+      const m = d.matches[id];
+      return (!best.sport || m.sport === best.sport) && localDay(m) <= until && (!best.only || !["under", "nej"].includes(sel))
+        && (!best.who || (subject === "hold") === (best.who === "hold")) && (!best.conf || c === "høj" || c === best.conf)
+        && !(m.kickoff_utc && new Date(m.kickoff_utc) <= new Date());
+    });
+    $("#out").innerHTML = rows.length ? `<p class="muted small" role="status">${num(rows.length)} udfald</p><ol class="rank">${rows.slice(0, shown).map(([id, subject, market, line, sel, text, p, lo, hi, c], i) => { const m = d.matches[id];
+      return `<li><a href="${esc([url("kamp", id), subject, market, line ?? ""].map((x, n) => n ? encodeURIComponent(x) : x).join("/"))}"><span class="no">${num(i + 1)}</span><span class="t"><strong>${esc(text)}</strong><span class="muted small">${m.away ? `${esc(versus(m))}<br>` : `${esc(m.home)}<br>`}${esc(m.league)}, ${nice(localDay(m)).toLowerCase()}${kick(m) ? ` kl. ${kick(m)}` : ""}</span></span>
+        <span class="p"><b>${top(p)}</b><span class="muted small">odds ${num(1 / p, 2)}</span></span><span class="meter" aria-hidden="true"><i style="width:${p * 100}%"></i></span><span class="foot small muted">Usikkerhed ${top(lo)} til ${top(hi)}${conf(c)}</span></a></li>`; }).join("")}</ol>
+      ${rows.length > shown ? `<button id="more" class="wide-btn">Vis 50 mere</button>` : ""}` : `<section class="empty"><p>${d.items.length ? "Ingen udfald passer til filtrene." : "Der er ingen beregnede udfald lige nu."}</p><p class="muted">${best.sport === "cykling" ? "Cykelløb kommer med, når startlisten er offentliggjort, typisk få dage før start." : "Prøv en længere periode eller en anden sport."}</p></section>`;
+    if ($("#more")) $("#more").onclick = () => { shown += 50; draw(); };
+  };
+  const set = k => v => { best[k] = v; shown = 50; draw(); };
+  bindChips($("#sport"), set("sport"));
+  $("#days").onchange = e => set("days")(e.target.value);
+  $("#who").onchange = e => set("who")(e.target.value);
+  $("#conf").onchange = e => set("conf")(e.target.value);
+  $("#only").onchange = e => { localStorage.setItem("kun-ja", e.target.checked ? "1" : "0"); set("only")(e.target.checked); };
+  draw();
+}
+async function more() {
+  const bad = (await upkeep(await api("status"))).filter(c => !c.ok).length;
+  app.innerHTML = `<h1>Mere</h1><section class="list menu">
+    <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
+    <a class="fix two" href="#/model"><span class="t"><span>Modelkvalitet</span><span class="muted small">Se, hvor godt modellen har ramt i test og i praksis</span></span><span class="go" aria-hidden="true">›</span></a>
+    ${WEB ? `<a class="fix two" href="#/min-liste"><span class="t"><span>Sikkerhedskopi</span><span class="muted small">Gem eller indlæs din liste og dine favoritter</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}</section>`;
+}
 
 /* ---------- Kamp ---------- */
 const wdl = s => s.n ? `${s.v}-${s.u}-${s.t} <span class="muted">(${s.gf}:${s.ga})</span>` : NA;
@@ -145,16 +214,16 @@ function formTable(fs, sport) {
   return table(["Sejre-uafgjorte-nederlag (score)", ...fs.map(x => esc(x.team))], rows);
 }
 const place = r => r ? `nr. ${r}` : "uden placering";
-async function race(d, preselect) {
+async function race(d, preselect, market) {
   const m = d.match, src = await sourceLine(...d.sources), rider = r => link("spiller", r.id, r.name), when = m.date === d.end ? day(m.date) : `${day(m.date, {day: "numeric", month: "short"})} til ${day(d.end)}`;
   app.innerHTML = `<h1>${esc(m.home)}</h1><p class="sub">WorldTour ${esc(m.season)}. ${d.race_kind}. ${when}.</p>
   ${d.result.length ? `<section><h2>Resultat</h2>${table(["Nr.", "Rytter"], d.result.map(r => [r.rank, rider(r)]), 2)}</section>` : d.riders.length ? `<section id="calc"></section>
   <section><h2>Startliste med chancer</h2><p class="muted small">${d.field} ryttere. Vælg en procent for at vurdere markedet. Modellen kender ikke rutens profil, så vurdér selv, om løbet passer til rytteren.</p><div id="rows"></div></section>`
     : `<section><h2>Vurderinger er ikke tilgængelige</h2><p class="info">${esc(d.reason || "Løbet er begyndt, eller resultatet er ikke kommet endnu")}.</p></section>`}
-  <section><h2>Tidligere udgaver</h2>${d.previous.length ? table(["Nr.", ...d.previous.map(p => link("kamp", p.id, p.season))], [...Array(10)].map((_, i) => [i + 1, ...d.previous.map(p => { const r = p.top.find(r => r.rank === i + 1); return r ? rider(r) : "–"; })]), 9) : `<p>Ingen tidligere udgaver i databasen.</p>`}</section>${src}`;
+  ${fold("Tidligere udgaver", `${d.previous.length ? table(["Nr.", ...d.previous.map(p => link("kamp", p.id, p.season))], [...Array(10)].map((_, i) => [i + 1, ...d.previous.map(p => { const r = p.top.find(r => r.rank === i + 1); return r ? rider(r) : "–"; })]), 9) : `<p>Ingen tidligere udgaver i databasen.</p>`}`)}${src}`;
   if (!$("#calc")) return;
   const el = $("#calc"), byName = [...d.riders].sort((a, b) => a.name.localeCompare(b.name, "da"));
-  el.innerHTML = `<h2>Vurdér et marked</h2><form><div class="fields"><label>Rytter<select id="subject">${byName.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select></label>
+  el.innerHTML = `<h2>Vurdér et udfald</h2><form><div class="fields"><label>Rytter<select id="subject">${byName.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select></label>
     <label>Marked<select id="market">${Object.entries(d.markets).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
     <label>Odds<input id="odds1" inputmode="decimal" size="8" placeholder="valgfri"></label></div></form><div id="res" aria-live="polite"></div>`;
   let seq = 0;
@@ -180,6 +249,7 @@ async function race(d, preselect) {
   $("#subject").onchange = $("#market").onchange = () => { $("#odds1").value = ""; run(); };
   $("#odds1").onchange = run;
   $("#subject").value = d.riders.some(r => r.id === preselect) ? preselect : d.riders[0].id;
+  if (market in d.markets) $("#market").value = market;
   shown(25); run();
 }
 const toCalc = () => $("#calc").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth"});
@@ -190,23 +260,23 @@ function bindSave(el, b) {
     catch { s.disabled = false; s.textContent = "Kunne ikke gemme. Prøv igen"; }
   });
 }
-async function match(id, preselect) {
+async function match(id, preselect, market, line) {
   const d = await api("match?id=" + encodeURIComponent(id));
-  if (d.kind === "cykling") return race(d, preselect);
+  if (d.kind === "cykling") return race(d, preselect, market);
   const m = d.match, nfl = m.sport === "nfl", src = await sourceLine(...d.sources);
   const missing = d.form.filter(f => f.missing);
-  app.innerHTML = `<h1>${teamLink(m.league, m.home)} – ${teamLink(m.league, m.away)}</h1>
-  <p class="sub">${esc(m.league)}${m.round ? `, ${nfl ? "uge" : "runde"} ${m.round}` : ""}. ${[day(localDay(m)), kick(m)].filter(Boolean).join(" kl. ")}.${d.info.stadium ? ` ${esc(d.info.stadium)}.` : ""}</p>
+  app.innerHTML = `<div class="hero"><p>${esc(m.league)}${m.round ? `, ${nfl ? "uge" : "runde"} ${m.round}` : ""}</p><h1>${teamLink(m.league, m.home)}<span class="vs"> – </span>${teamLink(m.league, m.away)}</h1>
+  <p>${[nice(localDay(m)), kick(m)].filter(Boolean).join(" kl. ")}${d.info.stadium ? `. ${esc(d.info.stadium)}` : ""}</p></div>
   ${!d.open ? `<section><h2>Resultat</h2><p>${m.home_goals != null ? `${esc(m.home)} ${m.home_goals}-${m.away_goals} ${esc(m.away)}` : NA}</p></section>` : d.team_markets.length ? `<section id="calc"></section>` : `<section><h2>Vurderinger er ikke tilgængelige</h2>${d.reasons.slice(0, 1).map(r => `<p class="info">${esc(r)}.</p>`).join("")}${nfl ? "" : '<p><a href="#/kilder">Se, hvad kilderne dækker</a></p>'}</section>`}
   ${d.open && m.sport === "fodbold" ? scorerSection(d) : ""}
-  ${nfl && d.players.length ? `<section><h2>Spillere: forventede tal i denne kamp</h2><p class="muted small">Vælg et tal for at vurdere markedet. Spillerne er dem med en rolle i sæsonen, ikke en bekræftet opstilling.${d.injury_report ? "" : " Skadesrapporten for denne uge er ikke offentliggjort hos kilden endnu."}</p>${[m.home, m.away].map(t => playerTable(d, t)).join("")}</section>` : ""}
-  <section><h2>Form</h2>${formTable(d.form, m.sport)}
+  ${nfl && d.players.length ? `<section><h2>Spillere: forventede tal i denne kamp</h2><p class="muted small">Vælg et tal for at vurdere markedet. Spillerne er dem med en rolle i sæsonen, ikke en bekræftet opstilling.${d.injury_report ? "" : " Skadesrapporten for denne uge er ikke offentliggjort hos kilden endnu."}</p>${[m.home, m.away].map((t, i) => playerTable(d, t, !i)).join("")}</section>` : ""}
+  ${fold("Form og hviledage", `${formTable(d.form, m.sport)}
   <dl class="kv"><dt>Hviledage</dt><dd>${d.form.map(f => `${esc(f.team)} ${num(f.rest_days)}`).join(", ")}</dd><dt>Rejseafstand og vejr</dt><dd>${NA}</dd>${nfl ? "" : `<dt>Skader, karantæner, opstilling</dt><dd>${NA}</dd>`}</dl>
-  ${missing.length ? `<p class="note small">Kilden mangler resultater for ${missing.map(f => `${f.missing} af ${esc(f.team)}s kampe`).join(" og ")}. Formen er derfor ikke opdateret.</p>` : ""}</section>
+  ${missing.length ? `<p class="note small">Kilden mangler resultater for ${missing.map(f => `${f.missing} af ${esc(f.team)}s kampe`).join(" og ")}. Formen er derfor ikke opdateret.</p>` : ""}`, missing.length > 0)}
   ${d.form.some(f => f.undated) ? `<p class="info small">Nogle resultater har ingen kendt dato i kilden. Derfor kan de seneste kampe og hviledage ikke vises.</p>` : ""}
-  <section><h2>Indbyrdes opgør i databasen</h2>${d.h2h.length ? table(["Dato", "Kamp", "Resultat"], d.h2h.map(h => [day(h.date), `${esc(h.home)} – ${esc(h.away)}`, `${h.home_goals}-${h.away_goals}`]), 2) : `<p>Ingen kampe mellem holdene i databasen.</p>`}</section>${src}`;
+  ${fold("Indbyrdes opgør", `${d.h2h.length ? table(["Dato", "Kamp", "Resultat"], d.h2h.map(h => [day(h.date), `${esc(h.home)} – ${esc(h.away)}`, `${h.home_goals}-${h.away_goals}`]), 2) : `<p>Ingen kampe mellem holdene i databasen.</p>`}`)}${src}`;
   if (!$("#calc")) return;
-  const pick = calculator($("#calc"), d, preselect);
+  const pick = calculator($("#calc"), d, preselect, market, line);
   app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { pick(b.dataset.p, b.dataset.m); toCalc(); });
 }
 function scorerSection(d) {
@@ -217,21 +287,21 @@ function scorerSection(d) {
   ${r.map(x => `<p class="info small">${esc(x)}. Holdets målscorere kan ikke vurderes.</p>`).join("")}</section>`;
 }
 const SHORT = {passing_yards: "Pass. yards", passing_tds: "Pass. TD", attempts: "Pass. att.", rushing_yards: "Rush. yards", carries: "Rush. att.", receiving_yards: "Rec. yards", receptions: "Rec.", targets: "Targets", tds: "TD"};
-function playerTable(d, t) {
+function playerTable(d, t, open) {
   const ps = d.players.filter(p => p.team === t), ok = ps.filter(p => p.available), out = ps.filter(p => !p.available);
   const keys = Object.keys(SHORT);
-  return `<h3>${esc(t)}</h3>${table(["Spiller", "Snaps", ...keys.map(k => SHORT[k])], ok.map(p => [`${link("spiller", p.player_id, p.name)} <span class="muted">${p.pos}</span>${p.note ? `<br><span class="small">⚠ ${esc(p.note)}</span>` : ""}`, pct(p.snap),
+  return fold(esc(t), `${table(["Spiller", "Snaps", ...keys.map(k => SHORT[k])], ok.map(p => [`${link("spiller", p.player_id, p.name)} <span class="muted">${p.pos}</span>${p.note ? `<br><span class="small">⚠ ${esc(p.note)}</span>` : ""}`, pct(p.snap),
     ...keys.map(k => p.markets[k] == null ? "–" : `<button class="linkbtn" data-p="${esc(p.player_id)}" data-m="${k}" aria-label="Vurdér ${esc(p.name)}, ${esc(d.player_markets[k])}">${num(p.markets[k], 1)}</button>`)]))}
-  ${out.length ? `<p class="small muted">Ikke til rådighed: ${out.map(p => `${esc(p.name)} (${esc(p.note.toLowerCase())})`).join(", ")}.</p>` : ""}`;
+  ${out.length ? `<p class="small muted">Ikke til rådighed: ${out.map(p => `${esc(p.name)} (${esc(p.note.toLowerCase())})`).join(", ")}.</p>` : ""}`, open);
 }
 
-function calculator(el, d, preselect) {
+function calculator(el, d, preselect, market, wanted) {
   const m = d.match, ps = d.players.filter(p => p.available), names = {home: m.home, away: m.away, draw: "Uafgjort", over: "Over", under: "Under"};
-  el.innerHTML = `<h2>Vurdér et marked</h2><form>
+  el.innerHTML = `<h2>Vurdér et udfald</h2><form>
     <div class="fields"><label>Hold eller spiller<select id="subject"><option value="hold">Kampen og holdene</option>${[m.home, m.away].map(t => { const l = ps.filter(p => p.team === t); return l.length ? `<optgroup label="${esc(t)}">${l.map(p => `<option value="${esc(p.player_id)}">${esc(p.name)}${p.pos ? ` (${p.pos})` : ""}</option>`).join("")}</optgroup>` : ""; }).join("")}</select></label>
     <label>Statistik<select id="market"></select></label><label id="lw">Grænse<input id="line" inputmode="text" size="7"></label>
-    <label id="sw">Snaps i % (valgfri)<input id="snap" type="number" min="1" max="100" placeholder="auto"></label></div>
-    <div class="fields" id="odds"></div></form><div id="res" aria-live="polite"></div>`;
+    </div><details class="filter" id="extra"><summary>Sammenlign med odds</summary><div class="fields" id="odds"></div>
+    <div class="fields"><label id="sw">Spilletid: snaps i % (valgfri)<input id="snap" type="number" min="1" max="100" placeholder="auto"></label></div></details></form><div id="res" aria-live="polite"></div>`;
   const player = () => ps.find(p => p.player_id === $("#subject").value);
   const tm = () => d.team_markets.find(x => x.key === $("#market").value);
   let seq = 0;
@@ -258,6 +328,7 @@ function calculator(el, d, preselect) {
     $("#line").value = line == null ? "" : String(line).replace(".", ",");
     const sel = p ? ["over", "under"] : t.selections;
     $("#odds").innerHTML = sel.map((s, i) => `<label>Odds: ${esc(names[s])}<input data-o inputmode="decimal" size="8" placeholder="valgfri" value="${!p && t.odds ? t.odds[i].toFixed(2).replace(".", ",") : ""}"></label>`).join("") + (!p && t.odds ? `<span class="small muted">Odds og linje er hentet fra kilden. Ret dem til din egen bookmakers.</span>` : "");
+    if (!p && t.odds) $("#extra").open = true;
     el.querySelectorAll("[data-o]").forEach(i => i.onchange = run);
     run();
   };
@@ -275,27 +346,30 @@ function calculator(el, d, preselect) {
   $("#line").onchange = () => { el.querySelectorAll("[data-o]").forEach(i => i.value = ""); run(); };
   $("#snap").onchange = run;
   if (ps.some(p => p.player_id === preselect)) $("#subject").value = preselect;
-  onSubject();
+  // Et link fra toplisten vælger marked og grænse på forhånd.
+  const p0 = player(), known = p0 ? market in p0.markets : preselect === "hold" && d.team_markets.some(x => x.key === market);
+  onSubject(known ? market : undefined);
+  if (known && wanted && !$("#lw").hidden && dec($("#line").value) !== +wanted) { $("#line").value = wanted.replace(".", ","); $("#line").onchange(); }
   return (p, k) => { $("#subject").value = p; onSubject(k); };
 }
 
 function result(e) {
   const eff = e.factors.some(f => f.effect != null);
   const L = e.line == null || e.options[0].selection === "home" ? "" : " " + num(e.line, e.line % 1 ? 1 : 0), odds = e.margin != null;
-  return `${e.warnings.length ? `<div class="note"><strong>Advarsel</strong>${e.warnings.map(w => `<p>${esc(w)}</p>`).join("")}</div>` : ""}
-  <p class="muted">${esc(e.label)}: ${esc(e.title)}</p>
+  return `<p class="muted">${esc(e.label)}: ${esc(e.title)}</p>
   <div class="opts">${e.options.map(o => `<div><div>${esc(o.label)}${L}</div><div class="big">${["ja", "nej"].includes(o.selection) ? chance(o.p) : pct(o.p)}</div>
     <div class="range" aria-hidden="true"><i style="left:${o.lo * 100}%;width:${(o.hi - o.lo) * 100}%"></i><b style="left:${o.p * 100}%"></b></div>
     <div class="small muted">Usikkerhed: ${o.selection === "ja" ? `${chance(o.lo)} til ${chance(o.hi)}` : `${pct(o.lo)} til ${pct(o.hi)}`}</div><button data-save="${o.selection}">Gem i min liste</button></div>`).join("")}</div>
-  <dl class="kv"><dt>Konfidens</dt><dd><strong>${esc(e.confidence)}</strong></dd><dt>Stikprøve</dt><dd>${esc(e.sample_label)}</dd><dt>${e.subject.startsWith("cy|") ? "Alle markeder" : "Middelværdi"}</dt><dd>${esc(e.mean_label)}</dd></dl>
-  <div class="cols"><div><h2>Vigtigste faktorer</h2>${table(["Faktor", "Værdi", ...(eff ? ["Effekt"] : [])], e.factors.map(f => [`${esc(f.name)}<br><span class="muted small">${esc(f.note)}</span>`, esc(f.value), ...(eff ? [f.effect == null ? "–" : signed(f.effect, "%", 0)] : [])]))}
-    <p class="small muted">Ikke medregnet: ${e.missing.map(esc).join(", ")}.</p></div>
-  <div><h2>Sammenligning med odds</h2>${odds ? table(["", ...e.options.map(o => esc(o.label))], [["Odds", ...e.options.map(o => num(o.odds, 2))],
+  ${e.warnings.length ? `<div class="note">${e.warnings.map(w => `<p>${esc(w)}</p>`).join("")}</div>` : ""}
+  <p>${conf(e.confidence)}</p><dl class="kv"><dt>Bygger på</dt><dd>${esc(e.sample_label)}</dd><dt>${e.subject.startsWith("cy|") ? "Alle markeder" : "Middelværdi"}</dt><dd>${esc(e.mean_label)}</dd></dl>
+  ${fold("Hvorfor? Se de vigtigste faktorer", `${table(["Faktor", "Værdi", ...(eff ? ["Effekt"] : [])], e.factors.map(f => [`${esc(f.name)}<br><span class="muted small">${esc(f.note)}</span>`, esc(f.value), ...(eff ? [f.effect == null ? "–" : signed(f.effect, "%", 0)] : [])]))}
+    <p class="small muted">Ikke medregnet: ${e.missing.map(esc).join(", ")}.</p>`)}
+  ${fold("Sammenligning med odds", `${odds ? table(["", ...e.options.map(o => esc(o.label))], [["Odds", ...e.options.map(o => num(o.odds, 2))],
       ["Bookmaker uden margin", ...e.options.map(o => pct(o.fair, 1))], ["Model", ...e.options.map(o => pct(o.p, 1))], ["Forskel", ...e.options.map(o => signed(o.diff, "pp"))], ["Forventet værdi", ...e.options.map(o => signed(o.ev, "%"))]])
       + `<p class="small muted">Bookmakerens margin: ${pct(e.margin, 1)}. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
     : e.options[0].odds ? `${table(["", "Ja"], [["Odds", num(e.options[0].odds, 2)], ["Bookmaker, inkl. margin", pct(1 / e.options[0].odds, 1)], ["Model", pct(e.options[0].p, 1)], ["Forventet værdi", signed(e.options[0].ev, "%")]])}<p class="small muted">Bookmakerens margin kan ikke fjernes, når der kun er odds på den ene side. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
     : e.options[0].selection === "ja" ? `<p class="muted">Indtast odds for at se forventet værdi. Der findes ingen gratis, åben kilde til cykelodds.</p>`
-    : `<p class="muted">Indtast odds for alle udfald for at fjerne marginen og se forventet værdi.</p>`}</div></div>
+    : `<p class="muted">Indtast odds for alle udfald for at fjerne marginen og se forventet værdi.</p>`}`, odds || !!e.options[0].odds)}
   <p class="small muted">Usikkerheden er et 80 %-interval. Kilde: ${esc(e.source)}.</p>`;
 }
 
@@ -315,7 +389,7 @@ async function team(key) {
   const [fav, src] = await Promise.all([favButton("hold", key, name), sourceLine(...d.sources)]);
   const goals = [...d.results].reverse().map(m => { const h = m.home === name; return {v: h ? m.home_goals : m.away_goals, tip: `${day(m.date)}: ${m.home} – ${m.away}\n${m.home_goals}-${m.away_goals}`, date: m.date}; });
   app.innerHTML = `<div class="head"><div><h1>${esc(name)}</h1><p class="sub">${esc(league)}, sæson ${esc(d.season)}</p></div>${fav}</div>
-  <div class="cols"><section><h2>Kommende kampe</h2>${d.upcoming.map(m => `<a class="fix two" href="${esc(url("kamp", m.id))}"><span class="k">${day(localDay(m), {day: "numeric", month: "short"})}</span><span class="t">${esc(m.home)} – ${esc(m.away)}</span></a>`).join("") || "Ingen kendte kommende kampe."}</section>
+  <div class="cols"><section><h2>Kommende kampe</h2>${d.upcoming.map(m => `<a class="fix dated" href="${esc(url("kamp", m.id))}"><span class="k">${day(localDay(m), {day: "numeric", month: "short"})}</span><span class="t"><span>${esc(m.home)} – ${esc(m.away)}</span></span></a>`).join("") || "Ingen kendte kommende kampe."}</section>
   <section><h2>Form</h2>${formTable([d.form], sport)}${d.form.missing ? `<p class="note small">Kilden mangler ${d.form.missing} resultater.</p>` : ""}</section></div>
   ${goals.length ? `<section><h2>${points ? "Point" : "Mål"} pr. kamp i sæsonen</h2><div class="scroll"><div class="wide">${columns(goals)}</div></div></section>` : ""}
   ${d.players.length ? `<section><h2>Spillere, gennemsnit pr. kamp i ${esc(d.season)}</h2>${table(["Spiller", "Kampe", "Snaps", ...Object.values(SHORT)], d.players.map(p => [`${link("spiller", p.player_id, p.name)} <span class="muted">${p.pos}</span>`, p.games, pct(p.snap), ...Object.keys(SHORT).map(k => num(p[k], 1))]))}</section>` : ""}
@@ -409,7 +483,9 @@ async function list() {
   const d = await api("list");
   const st = i => i.status === "afventer" ? "Afventer" : `${i.status[0].toUpperCase() + i.status.slice(1)} (${esc(i.actual)})`;
   app.innerHTML = `<h1>Min liste</h1><p class="sub">Vurderinger afgøres automatisk, når resultatet er hentet.${d.brier != null ? ` Brier score for ${d.settled} afgjorte: ${num(d.brier, 3)}.` : ""}</p>
-  <section>${d.items.length ? table(["Vurdering", "Kamp", "Model", "Usikkerhed", "Konfidens", "Odds", "Forventet værdi", "Udfald", ""], d.items.map(i => [`${i.subject === "hold" ? "" : link("spiller", i.subject, i.label) + "<br>"}${esc(i.text)}`, `${link("kamp", i.match_id, versus(i))}<br><span class="muted small">${day(i.date)}</span>`, chance(i.p), `${chance(i.lo)}–${chance(i.hi)}`, esc(i.confidence), i.odds ? num(i.odds, 2) : "–", i.odds ? signed(i.p * i.odds - 1, "%") : "–", st(i), `<button data-del="${i.id}" aria-label="Fjern ${esc(i.text)}">Fjern</button>`]), 2) : 'Listen er tom. Åbn en <a href="#/">kommende kamp</a>, og vælg "Gem i min liste" ved en vurdering.'}</section>${WEB ? `<section><h2>Sikkerhedskopi</h2><p>Listen og favoritterne findes kun i denne browser. Gem en kopi, hvis du vil flytte dem eller være sikker på ikke at miste dem.</p><p><button id="backup">Gem kopi</button> <button id="restore">Indlæs kopi</button><input id="file" type="file" accept=".json,application/json" hidden></p><p id="note" role="status"></p></section>` : ""}`;
+  ${d.items.length ? `<div class="cards">${d.items.map(i => `<section class="card"><div class="row"><div>${i.subject === "hold" ? "" : `<div>${link("spiller", i.subject, i.label)}</div>`}<strong>${esc(i.text)}</strong><div class="small">${link("kamp", i.match_id, versus(i))}<span class="muted">, ${day(i.date)}</span></div></div><b class="pbig">${chance(i.p)}</b></div>
+    <p class="small muted">Usikkerhed ${chance(i.lo)} til ${chance(i.hi)}. ${i.odds ? `Odds ${num(i.odds, 2)}, forventet værdi ${signed(i.p * i.odds - 1, "%")}.` : "Ingen odds indtastet."}</p>
+    <div class="row"><span><span class="state ${{ramt: "hit", "ikke ramt": "miss"}[i.status] || ""}">${st(i)}</span> ${conf(i.confidence)}</span><button data-del="${i.id}" aria-label="Fjern ${esc(i.text)}">Fjern</button></div></section>`).join("")}</div>` : '<section class="empty"><p>Listen er tom.</p><p class="muted">Åbn en <a href="#/">kommende kamp</a> eller <a href="#/topliste">toplisten</a>, og vælg "Gem i min liste" ved et udfald.</p></section>'}${WEB ? `<section><h2>Sikkerhedskopi</h2><p>Listen og favoritterne findes kun i denne browser. Gem en kopi, hvis du vil flytte dem eller være sikker på ikke at miste dem.</p><p><button id="backup">Gem kopi</button> <button id="restore">Indlæs kopi</button><input id="file" type="file" accept=".json,application/json" hidden></p><p id="note" role="status"></p></section>` : ""}`;
   if (WEB) {
     $("#backup").onclick = async () => {
       const a = document.createElement("a");
@@ -430,25 +506,26 @@ async function list() {
 }
 async function favorites() {
   const f = await api("favorites");
-  app.innerHTML = `<h1>Favoritter</h1><section>${f.map(x => `<a class="fix two" href="${esc(url(x.kind, x.key))}"><span class="k">${x.kind === "hold" ? "Hold" : "Spiller"}</span><span class="t">${esc(x.label)}</span></a>`).join("") || "Du har ingen favoritter endnu. Søg efter et hold eller en spiller for at tilføje en."}</section>`;
+  app.innerHTML = `<h1>Favoritter</h1>${f.length ? `<section class="list">${f.map(x => `<a class="fix two" href="${esc(url(x.kind, x.key))}"><span class="t"><span>${esc(x.label)}</span><span class="muted small">${x.kind === "hold" ? "Hold" : "Spiller"}</span></span><span class="go" aria-hidden="true">›</span></a>`).join("")}</section>` : `<section class="empty"><p>Du har ingen favoritter endnu.</p><p class="muted">Søg efter et hold eller en spiller øverst, og tryk på "Tilføj favorit".</p></section>`}`;
 }
 async function sourcesPage() {
   const s = await api("status"), care = await upkeep(s), bad = care.filter(c => !c.ok).length;
   app.innerHTML = `<h1>Status og kilder</h1><p class="sub">Appen henter selv alle data fra gratis, åbne kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
   <section><h2>Vedligeholdelse</h2><p>${bad ? `<strong>${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed.</strong>` : "Alt er i orden. Du skal ikke gøre noget."}</p>
   <ul class="checks">${care.sort((a, b) => a.ok - b.ok).map(c => `<li class="${c.ok ? "ok" : "act"}"><strong>${c.ok ? "✓ I orden" : "⚠ Gør noget"}: ${esc(c.title)}</strong><span>${c.html}</span></li>`).join("")}</ul></section>
-  <section><h2>Dækning i den aktuelle sæson</h2>${table(["Liga", "Kilder", "Sæson", "Resultater", "Nyeste resultat", "Mangler", "Uden dato", "Målscorere"], s.coverage.map(c => [esc(c.league), c.sources.map(i => esc(s.sources.find(x => x.id === i)?.name || i)).join(", "), esc(c.season), num(c.played), c.latest ? day(c.latest) : NA, c.stale ? `⚠ ${num(c.missing)}` : num(c.missing), num(c.undated), c.scorers == null ? "–" : pct(c.scorers)]), 3)}
-  <p class="small muted">Et resultat mangler, når kampen er spillet, men kilden ikke har det endnu, eller når to sider i Wikipedia er uenige. I Superligaen har nogle resultater ingen kendt dato, og kommende kampe uden dato vises ikke. Målscorere viser, hvor stor en del af målene der har kendt målscorer.</p></section>
-  ${s.sources.map(x => `<section><h2><a href="${esc(x.url)}" rel="noreferrer">${esc(x.name)}</a></h2><dl class="kv"><dt>Indhold</dt><dd>${esc(x.description)}</dd><dt>Vilkår</dt><dd>${esc(x.terms)}</dd><dt>Seneste nye data</dt><dd>${stamp(x.last_updated)}</dd><dt>Senest tjekket</dt><dd>${stamp(x.last_checked)}</dd><dt>Status</dt><dd>${esc(x.status)}</dd></dl></section>`).join("")}
-  <section><h2>Ikke dækket</h2><p>Der er ingen åben kilde, som klart må bruges, til skud på mål, hjørnespark, kort, opstillinger og spillerstatistik i NBA. I fodbold er mål den eneste spillerstatistik. Skader i NBA og fodbold er heller ikke med. I cykling mangler etaper, rutens profil og løb uden for WorldTour.</p></section>${WEB ? `<section><h2>Program</h2><p>Beregningerne kører med <a href="https://github.com/pyodide/pyodide" rel="noreferrer">Pyodide</a> (MPL-2.0) og <a href="https://numpy.org" rel="noreferrer">NumPy</a> (BSD).</p></section>` : ""}`;
+  ${fold("Dækning i den aktuelle sæson", `${table(["Liga", "Kilder", "Sæson", "Resultater", "Nyeste resultat", "Mangler", "Uden dato", "Målscorere"], s.coverage.map(c => [esc(c.league), c.sources.map(i => esc(s.sources.find(x => x.id === i)?.name || i)).join(", "), esc(c.season), num(c.played), c.latest ? day(c.latest) : NA, c.stale ? `⚠ ${num(c.missing)}` : num(c.missing), num(c.undated), c.scorers == null ? "–" : pct(c.scorers)]), 3)}
+  <p class="small muted">Et resultat mangler, når kampen er spillet, men kilden ikke har det endnu, eller når to sider i Wikipedia er uenige. I Superligaen har nogle resultater ingen kendt dato, og kommende kampe uden dato vises ikke. Målscorere viser, hvor stor en del af målene der har kendt målscorer.</p>`)}
+  ${s.sources.map(x => fold(`${esc(x.name)} <span class="muted small">${x.status === "ok" ? "✓ tjekket" : "⚠ fejl"} ${stamp(x.last_checked)}</span>`, `<p><a href="${esc(x.url)}" rel="noreferrer">Åbn ${esc(x.name)}</a></p><dl class="kv"><dt>Indhold</dt><dd>${esc(x.description)}</dd><dt>Vilkår</dt><dd>${esc(x.terms)}</dd><dt>Seneste nye data</dt><dd>${stamp(x.last_updated)}</dd><dt>Senest tjekket</dt><dd>${stamp(x.last_checked)}</dd><dt>Status</dt><dd>${esc(x.status)}</dd></dl>`)).join("")}
+  ${fold("Ikke dækket", `<p>Der er ingen åben kilde, som klart må bruges, til skud på mål, hjørnespark, kort, opstillinger og spillerstatistik i NBA. I fodbold er mål den eneste spillerstatistik. Skader i NBA og fodbold er heller ikke med. I cykling mangler etaper, rutens profil og løb uden for WorldTour.</p>`)}${WEB ? fold("Program", `<p>Beregningerne kører med <a href="https://github.com/pyodide/pyodide" rel="noreferrer">Pyodide</a> (MPL-2.0) og <a href="https://numpy.org" rel="noreferrer">NumPy</a> (BSD).</p>`) : ""}`;
 }
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": list, favoritter: favorites, model, kilder: sourcesPage};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": list, favoritter: favorites, topliste: toplist, mere: more, model, kilder: sourcesPage};
+const TAB = {kamp: "", hold: "", spiller: "", model: "mere", kilder: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
-  document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + p ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   tip.hidden = true;
   turn++;
   app.innerHTML = `<p class="muted">${WEB && !engine.ready ? "Gør beregningerne klar. Første gang hentes ca. 20 MB, så det kan tage lidt tid…" : "Henter…"}</p>`;
@@ -468,6 +545,5 @@ q.oninput = () => { clearTimeout(timer); timer = setTimeout(async () => {
 }, 200); };
 document.addEventListener("click", e => { if (e.target.closest("#hits a")) q.value = ""; if (e.target !== q) hits.hidden = true; });
 const root = document.documentElement, dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme:dark)").matches;
-const label = () => $("#theme").textContent = dark() ? "Lys" : "Mørk";
-$("#theme").onclick = () => { root.dataset.theme = dark() ? "light" : "dark"; localStorage.setItem("tema", root.dataset.theme); label(); };
-label(); route();
+$("#theme").onclick = () => { root.dataset.theme = dark() ? "light" : "dark"; localStorage.setItem("tema", root.dataset.theme); };
+route();
