@@ -3,14 +3,16 @@
 Vilkårene tillader beregninger på tallene, men ikke at de udgives som datasæt. Rådata ligger derfor i en fil for sig,
 som kun findes i GitHubs byggecache. Appen får de færdige vurderinger. Mangler filen, hentes sæsonen igen.
 """
+import json
 import os
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, timedelta
 
-from .. import db
-from .propline import API, SPORTS
+from .. import db, props, scorers
+from .propline import API, SPORTS, team
 
 LEAGUES = {k: v for k, v in SPORTS.items() if v.startswith("soccer")}
 KEEP = 120        # så mange af dagens kald skal være tilbage til odds
@@ -72,23 +74,123 @@ def collect(client, log=print, today=None):
         con.commit()
         # Nyeste først. En kamp uden statistik prøves igen i tre dage.
         todo = con.execute("SELECT id, league, start FROM events WHERE got=0 ORDER BY start DESC LIMIT ?", (MOST,)).fetchall()
-        for e in todo:
-            t = time.monotonic()
-            r = client.get(f"{API}{LEAGUES[e['league']]}/events/{e['id']}/stats", headers=head, params=dict(stat_type=",".join(STATS)))
-            left = int(r.headers.get("x-daily-remaining", 10 ** 6))
-            if r.status_code in (401, 403, 429):
-                failed.append(f"statistik (HTTP {r.status_code})")
-                break
-            rows = parse(r.json()["stats"]) if r.status_code == 200 else []
-            if len(rows) >= 18:
-                con.executemany("INSERT OR REPLACE INTO lines VALUES(?,?,?,?,?,?,?,?,?)", [(e["id"], *x) for x in rows])
-                n += 1
-            if len(rows) >= 18 or e["start"][:10] < (today - timedelta(3)).isoformat():
-                con.execute("UPDATE events SET got=? WHERE id=?", (1 if len(rows) >= 18 else 2, e["id"]))
-            con.commit()
-            if left < KEEP:
-                break
-            time.sleep(max(0, .25 - (time.monotonic() - t)))
+        ask = lambda e: client.get(f"{API}{LEAGUES[e['league']]}/events/{e['id']}/stats", headers=head, params=dict(stat_type=",".join(STATS)))
+        with ThreadPoolExecutor(4) as pool:
+            for i in range(0, len(todo), 4):  # højst 4 kald i sekundet; planen tillader 5
+                t = time.monotonic()
+                got = list(zip(todo[i:i + 4], pool.map(ask, todo[i:i + 4])))
+                for e, r in got:
+                    left = min(left or 10 ** 6, int(r.headers.get("x-daily-remaining", 10 ** 6)))
+                    if r.status_code != 200:
+                        failed.append(f"statistik (HTTP {r.status_code})")
+                        continue
+                    rows = parse(r.json()["stats"])
+                    if len(rows) >= 18:
+                        con.executemany("INSERT OR REPLACE INTO lines VALUES(?,?,?,?,?,?,?,?,?)", [(e["id"], *x) for x in rows])
+                        n += 1
+                    if len(rows) >= 18 or e["start"][:10] < (today - timedelta(3)).isoformat():
+                        con.execute("UPDATE events SET got=? WHERE id=?", (1 if len(rows) >= 18 else 2, e["id"]))
+                con.commit()
+                if left < KEEP or any(r.status_code in (401, 403, 429) for _, r in got):
+                    break
+                time.sleep(max(0, 1 - (time.monotonic() - t)))
         have = [f"{r[0]} {r[1]}/{r[2]}" for r in con.execute("SELECT league, SUM(got=1), COUNT(*) FROM events GROUP BY league")]
-    log(f"[spillerdata] {n} kampe hentet. Kampe med tal: {', '.join(have) or 'ingen'}. Kald tilbage i dag: {left}. Fejlede: {failed or 'ingen'}")
+    log(f"[spillerdata] {n} kampe hentet. Kampe med tal: {', '.join(have) or 'ingen'}. Kald tilbage i dag: {left}. Fejlede: {sorted(set(failed)) or 'ingen'}")
+    return n
+
+
+# ---------- Vurderinger til appen ----------
+def load():
+    with closing(connect()) as con:
+        events, lines = [dict(r) for r in con.execute("SELECT * FROM events WHERE got=1 ORDER BY start, id")], {}
+        for r in con.execute("SELECT * FROM lines ORDER BY event, player"):
+            lines.setdefault(r["event"], []).append(dict(r))
+    return events, lines
+
+
+def rename(con, events, today):
+    """Giv holdene appens navne. Kilden staver samme hold på flere måder; et ukendt navn findes ud fra modstanderen og datoen."""
+    known, games, alias = {}, {}, {}
+    for league in LEAGUES:
+        ms = con.execute("SELECT home, away, date FROM matches WHERE league=? AND season=(SELECT MAX(season) FROM matches WHERE league=? AND date<=?)",
+                         (league, league, (today + timedelta(14)).isoformat())).fetchall()
+        known[league] = {t for m in ms for t in (m["home"], m["away"])}
+        for m in ms:
+            games[league, m["home"], 1] = games.get((league, m["home"], 1), []) + [(m["date"], m["away"])]
+            games[league, m["away"], 0] = games.get((league, m["away"], 0), []) + [(m["date"], m["home"])]
+    for e in events:
+        for k in ("home", "away"):
+            alias[e["league"], e[k]] = team(e[k], e["league"], known[e["league"]])
+    votes = {}
+    for e in events:
+        h, a = (alias[e["league"], e[k]] for k in ("home", "away"))
+        if bool(h) != bool(a):
+            day = date.fromisoformat(e["start"][:10])
+            hits = [o for d, o in games.get((e["league"], h or a, int(bool(h))), []) if abs((date.fromisoformat(d) - day).days) <= 1]
+            if len(hits) == 1:
+                votes.setdefault((e["league"], e["away" if h else "home"]), []).append(hits[0])
+    alias |= {k: v[0] for k, v in votes.items() if len(set(v)) == 1}
+    out = [e | dict(home=alias[e["league"], e["home"]], away=alias[e["league"], e["away"]]) for e in events]
+    return [e for e in out if e["home"] and e["away"]], sorted(k for k, v in alias.items() if not v)
+
+
+def assess(con, log=print, today=None):
+    """Skriv vurderinger af de kommende kampe og facit for de spillede i tabellen props."""
+    today = today or date.today()
+    events, lines = load()
+    if not events:
+        return 0
+    events, strange = rename(con, events, today)
+    team_of = props.sides(events, lines)
+    # Facit
+    played = {(e["league"], e["home"], e["away"]): e for e in events}
+    for m in con.execute("SELECT DISTINCT m.* FROM props p JOIN matches m ON m.id=p.match_id WHERE p.done=0 AND m.date<=?", (today.isoformat(),)).fetchall():
+        e = played.get((m["league"], m["home"], m["away"]))
+        if e and abs((date.fromisoformat(e["start"][:10]) - date.fromisoformat(m["date"])).days) <= 4:
+            by = {r["player"]: r for r in lines[e["id"]]}
+            for p in con.execute("SELECT rowid AS id, * FROM props WHERE match_id=?", (m["id"],)).fetchall():
+                r = by.get(p["player"])
+                con.execute("UPDATE props SET done=1, value=? WHERE rowid=?", (r and r[props.MARKETS[p["market"]][0]], p["id"]))
+    con.execute("DELETE FROM props WHERE match_id IN (SELECT id FROM matches WHERE date<?)", ((today - timedelta(60)).isoformat(),))
+    # Test og vurderinger
+    end, open_ = (today + timedelta(14)).isoformat(), "SELECT * FROM matches WHERE sport='fodbold' AND home_goals IS NULL AND date BETWEEN ? AND ? AND (kickoff_utc IS NULL OR substr(kickoff_utc,1,16)>?)"
+    ahead = [dict(m) for m in con.execute(open_, (today.isoformat(), end, db.now()[:16])) if m["league"] in LEAGUES]
+    goals, n = scorers.Data(con), 0
+    for market, (stat, _) in props.MARKETS.items():
+        prm, rep = props.backtest(events, lines, market)
+        if not prm:
+            log(f"[spillerdata] {market}: for få kampe til en test")
+            continue
+        con.execute("INSERT OR REPLACE INTO backtests VALUES(?,?,?,?)", (f"spiller:{market}", db.now(), json.dumps(prm), json.dumps(rep)))
+        log(f"[backtest] {rep['label']}: n={rep['n']} Brier {rep['brier']:.4f} | " + ", ".join(
+            f"{k} ({b['gain']:+.1%}, CI {b['ci'][0]:+.4f}..{b['ci'][1]:+.4f})" for k, b in rep["baselines"].items()) + f" | kalibreringsfejl {rep['ece']:.3f} | {prm}")
+        s, prm, recent = props.Season(stat, team_of), props.Params(**prm), {}
+        for e in events:
+            s.add(e, lines[e["id"]])
+            for side in ("home", "away"):
+                recent.setdefault((e["league"], e[side]), []).append({r["player"] for r in lines[e["id"]] if team_of.get((e["league"], r["abbr"])) == e[side]})
+        con.executemany("DELETE FROM props WHERE match_id=? AND market=? AND done=0", [(m["id"], market) for m in ahead])
+        for m in ahead:
+            names = [m["home"], m["away"]]
+            done = con.execute("SELECT COUNT(*) FROM matches WHERE league=? AND season=? AND home_goals IS NOT NULL", (m["league"], m["season"])).fetchone()[0]
+            if s.matches[m["league"]] < max(30, .85 * done):
+                continue
+            for i, own in enumerate(names):
+                last = recent.get((m["league"], own), [])[-props.LAST:]
+                squad = [p for p, w in s.where.items() if w == (m["league"], own) and len(s.games[p]) >= props.MIN_GAMES and any(p in x for x in last)]
+                if len(last) < props.LAST or not squad:
+                    continue
+                known_as = scorers.squad(goals, m["league"], m["season"], m["away" if i else "home"])
+                F = [s.features(m["league"], p, names[1 - i], i == 0) for p in squad]
+                lo, hi = props.spread(F, prm)
+                for p, f, q, a, b in zip(squad, F, props.chance(F, prm), lo, hi):
+                    same = [x for x in known_as if scorers.fold(x) == scorers.fold(s.name[p])] or [x for x in known_as if scorers.same(x, s.name[p]) or scorers.same(s.name[p], x)]
+                    # Kun én spiller må svare til navnet, ellers står de hver for sig.
+                    alone = len(same) == 1 and sum(scorers.same(same[0], s.name[o]) or scorers.fold(same[0]) == scorers.fold(s.name[o]) for o in squad) == 1
+                    con.execute("INSERT OR REPLACE INTO props(match_id,subject,market,player,name,team,p,lo,hi,games,hits,minutes,recent,rate,base,opp,side) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                        m["id"], scorers.player_id(m["league"], m["away" if i else "home"], same[0] if alone else s.name[p]), market, p, s.name[p], m["away" if i else "home"],
+                        round(float(q), 5), round(min(float(a), float(q)), 5), round(max(float(b), float(q)), 5), len(s.games[p]), int(sum(y > 0 for y in s.games[p])), round(f[6] * 90, 1), sum(p in x for x in last),
+                        round((prm.k * f[0] + f[1]) / (prm.k + f[2]), 4), round(f[0], 4), round((prm.k_opp + f[3]) / (prm.k_opp + f[4]) - 1, 4), round(f[5] - 1, 4)))
+                    n += 1
+    log(f"[spillerdata] {n} vurderinger i {len(ahead)} kampe. Hold uden match: {strange or 'ingen'}")
     return n

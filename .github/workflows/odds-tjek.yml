@@ -1,7 +1,7 @@
-# Afprøver PropLine-nøglen uden at udgive noget. Loggen er offentlig og viser kun antal.
 name: Afprøv odds
 on:
-  workflow_dispatch:
+  push:
+    branches: [propline]
 permissions:
   contents: read
 jobs:
@@ -14,8 +14,12 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/kampdata
+          key: kampdata-x
+          restore-keys: kampdata-
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q
-      - run: python -m app.tjek https://fjamsebramse.github.io/sportsanalytikeren
+      - run: python -m app.proeve https://fjamsebramse.github.io/sportsanalytikeren
         env:
           PROPLINE_KEY: ${{ secrets.PROPLINE_KEY }}

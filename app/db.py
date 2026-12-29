@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS predictions(
   sample INTEGER, confidence TEXT, odds REAL, fair REAL, detail TEXT,
   actual TEXT, status TEXT NOT NULL DEFAULT 'afventer', settled_at TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_auto ON predictions(match_id, subject, market) WHERE kind='auto';
+CREATE TABLE IF NOT EXISTS props(
+  match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, player TEXT NOT NULL, name TEXT NOT NULL, team TEXT NOT NULL,
+  p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, games INTEGER, hits INTEGER, minutes REAL, recent INTEGER, rate REAL, base REAL, opp REAL, side REAL,
+  value INTEGER, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, subject, market));
 CREATE TABLE IF NOT EXISTS prices(
   match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, book TEXT NOT NULL,
   odds REAL NOT NULL, seen TEXT NOT NULL);
