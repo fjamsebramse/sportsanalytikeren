@@ -43,21 +43,19 @@ def kontrol(con):
 
 
 def kilden():
+    import collections
+    import re
     import httpx
-    head = {"X-API-Key": os.environ["PROPLINE_KEY"]}
-    with httpx.Client(timeout=60, headers=head) as c:
-        print("ligaer:", [(s["key"], s["active"]) for s in c.get(propline.API.rstrip("/")).json() if any(w in s["key"] for w in ("denmark", "danish", "superliga", "aleague", "cycl"))])
-        for sport in ("soccer_epl", "basketball_nba", "soccer_italy_serie_a"):
-            r = c.get(f"{propline.API}{sport}/odds", params=dict(markets="h2h"))
-            print(sport, "bookmakere:", sorted({b["key"] for e in r.json() for b in e["bookmakers"]}))
-        for sport, t in (("soccer_spain_la_liga", ("Celta Vigo", "Elche")), ("soccer_germany_bundesliga", ("1. FC Cologne",))):
-            print([(e["home_team"], e["away_team"], e["commence_time"]) for e in c.get(f"{propline.API}{sport}/events").json() if e["home_team"] in t])
-        r = c.get(f"{propline.API}soccer_epl/odds", params=dict(markets="totals,spreads,anytime_goal_scorer", bookmakers="danskespil,unibet")).json()
-        e = next(e for e in r if len(e["bookmakers"]) > 1)
-        for b in e["bookmakers"]:
-            for mk in b["markets"][:14]:
-                print("eksempel", b["key"], {k: v for k, v in mk.items() if k not in ("outcomes", "last_update")}, [{k: v for k, v in o.items() if v is not None and k in ("name", "description", "point", "side", "period")} for o in mk["outcomes"][:2]])
-        print("nulstillet kvote:", {k: v for k, v in c.get(propline.API.rstrip("/")).headers.items() if k.lower().startswith("x-daily")})
+    with httpx.Client(timeout=60, headers={"X-API-Key": os.environ["PROPLINE_KEY"]}) as c:
+        print("fodbold:", sorted(s["key"] for s in c.get(propline.API.rstrip("/")).json() if "soccer" in s["key"]))
+        for sport in ("soccer_epl", "soccer_italy_serie_a", "soccer_australia_aleague", "basketball_nba", "football_nfl", "cycling"):
+            seen = collections.Counter()
+            for e in c.get(f"{propline.API}{sport}/odds", params=dict(markets="h2h,totals,spreads", bookmakers="danskespil,unibet,bet25")).json():
+                for b in e["bookmakers"]:
+                    for mk in b["markets"]:
+                        d = re.sub(r"[-+]?\d+(\.\d+)?", "#", mk.get("description") or "").replace(e["home_team"], "HJEMME").replace(e["away_team"], "UDE")
+                        seen[b["key"], mk["key"], d, "hold" if mk.get("team") else "", mk.get("period") or "", mk.get("line_type"), len(mk["outcomes"])] += 1
+            print(sport, *seen.most_common(28), sep="\n   ")
 
 
 def main():
