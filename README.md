@@ -37,6 +37,8 @@ Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/work
 
 Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL. Hvert udfald får 1-5 units: en halv Kelly-indsats, hvor 1 unit som standard er 10 kr. Chancen er markedets (Pinnacle og mindst to andre), ikke modellens, fordi modellen ikke har slået bookmakerne i test. Reglerne står i `units()` i `app/service.py` og `static/app.js`, og facit samles i `unit_log`. Udfald med mindst 2 units gemmes i `tips` med låste odds og vises under *Mere, Historik* med hitrate og resultat.
 
+Knappen *Spillet* ved et udfald registrerer et spil, du selv har placeret, med dine odds, beløb og bookmaker. *Min liste* → *Mine spil* viser resultat i kroner, hitrate og afkast. Appen afgør spillet, når resultatet er hentet, og du kan rette det, hvis bookmakeren har afgjort anderledes. Spillene ligger kun i telefonens browser og følger med i sikkerhedskopien. De kan kun registreres før kampstart.
+
 Siden *Status og kilder* (under *Mere*) i appen tjekker selv kilder, resultater, sæsonskift, træfsikkerhed, tidsplan og sikkerhedskopi, og forsiden
 viser en besked, når noget kræver handling. GitHub kan stoppe tidsplaner efter 60 dage uden ændringer; appen siger til 14 dage
 før, og en ny linje i `VEDLIGEHOLD.md` udskyder det. Er tidsplanen stoppet, så vælg *Actions → Opdater appen → Enable workflow*.

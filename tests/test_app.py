@@ -1023,3 +1023,48 @@ def test_propline_card_and_assist_markets():
         dict(key="player_assists", outcomes=[dict(name="Yes", description="Ao Tanaka", price=600)]),
         dict(key="player_assists", outcomes=[dict(name="2+ Assists", description="Ao Tanaka", price=6000)])])])
     assert propline.parse(ev, "Premier League") == [("navn|Ao Tanaka", "kort", .5, "over", "unibet", 4.5), ("navn|Ao Tanaka", "assist", .5, "over", "unibet", 7.0)]
+
+
+# ---------- Brugerens egne spil ----------
+def test_own_bets_are_settled_in_kroner_and_kept(client):
+    m = next_match(client)
+    call = lambda path, **b: web.handle(path, "POST", json.dumps(b))
+    bet = lambda sel, **kw: dict(match_id=m["id"], subject="hold", market="points:vinder", selection=sel) | dict(stake=40, price=2.1, book="Testbook", units=4) | kw
+    assert call("list", **bet("home"))[0]
+    assert client.post("/api/list", json=bet("away", stake=10, price=3, book=None, units=None)).status_code == 200
+    assert call("list", match_id=m["id"], subject="hold", market="points:vinder", selection="home")[0]  # gemt, men ikke spillet
+    for bad in (dict(stake=0), dict(stake=-5), dict(price=1), dict(price=None), dict(stake=True), dict(stake="40")):
+        assert not call("list", **bet("home", **bad))[0]
+    d = json.loads(web.handle("list")[1])
+    assert d["bets"]["total"]["open"] == 50 and d["bets"]["total"]["waiting"] == 2 and len(d["items"]) == 3
+    with db.connect() as con:
+        con.execute("UPDATE matches SET home_goals=30, away_goals=10 WHERE id=?", (m["id"],))
+    web.import_mine(web.export_mine())  # kopien har spillene med og giver ingen dubletter
+    d = json.loads(web.handle("list")[1])
+    t = d["bets"]["total"]
+    assert (t["settled"], t["hits"], t["staked"]) == (2, 1, 50) and t["profit"] == pytest.approx(40 * 1.1 - 10) and d["settled"] == 1
+    assert {(r["name"], r["saved"]) for r in d["bets"]["groups"][0]["rows"]} == {("4 units", 1), ("Ukendt", 1)}
+    # Bookmakeren afgjorde anderledes: indsatsen retur, og siden tilbage til appens eget facit.
+    won = next(i for i in d["items"] if i["stake"] == 40)
+    assert call("result", id=won["id"], status="annulleret")[0]
+    assert json.loads(web.handle("list")[1])["bets"]["total"]["profit"] == -10
+    assert client.post("/api/result", json=dict(id=won["id"], status="afventer")).status_code == 200
+    assert next(i for i in json.loads(web.handle("list")[1])["items"] if i["id"] == won["id"])["status"] == "ramt"
+    assert not call("result", id=won["id"], status="x")[0] and not call("result", id=99999, status="ramt")[0]
+    assert "begyndt" in json.loads(call("list", **bet("home"))[1])["unavailable"]
+
+
+def test_backup_from_before_bets_can_be_loaded(client):
+    m = next_match(client)
+    web.handle("list", "POST", json.dumps(dict(match_id=m["id"], subject="hold", market="points:vinder", selection="home")))
+    old = json.loads(web.export_mine())
+    for r in old["list"]:
+        for k in ("stake", "book", "units"):
+            r.pop(k)
+    with db.connect() as con:
+        con.execute("DELETE FROM predictions WHERE kind='bruger'")
+    web.import_mine(json.dumps(old))
+    assert [i["stake"] for i in json.loads(web.handle("list")[1])["items"]] == [None]
+    old["list"][0] |= dict(stake=-1, odds=2)
+    with pytest.raises(ValueError, match="ikke en kopi"):
+        web.import_mine(json.dumps(old))

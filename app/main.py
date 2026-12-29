@@ -80,6 +80,15 @@ class EstimateIn(BaseModel):
 
 class SaveIn(EstimateIn):
     selection: str
+    stake: float | None = None
+    price: float | None = None
+    book: str | None = Field(None, max_length=60)
+    units: int | None = None
+
+
+class ResultIn(BaseModel):
+    id: int
+    status: str
 
 
 class Favorite(BaseModel):
@@ -155,6 +164,12 @@ def api_list():
 def api_save(b: SaveIn):
     with turn, db.connect() as con:  # Beregnes igen på serveren, så gemte tal altid er modellens egne.
         return web.save(con, **b.model_dump())
+
+
+@app.post("/api/result")
+def api_result(r: ResultIn):
+    with turn, db.connect() as con:
+        return web.result(con, r.id, r.status)
 
 
 @app.delete("/api/list/{pid}")

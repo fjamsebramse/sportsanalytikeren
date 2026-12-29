@@ -965,12 +965,27 @@ def track_record(con):
                  hit_rate=g["hits"] / g["settled"] if g["settled"] else None) for k, g in out.items()]
 
 
+def my_bets(bets):
+    """Brugerens egne spil i kroner. Annullerede giver indsatsen retur og tæller ikke med."""
+    def total(rows):
+        done = [r for r in rows if r["status"] in ("ramt", "ikke ramt")]
+        return dict(saved=len(rows), settled=len(done), hits=sum(r["status"] == "ramt" for r in done), staked=sum(r["stake"] for r in done),
+                    profit=sum(r["stake"] * (r["odds"] - 1 if r["status"] == "ramt" else -1) for r in done),
+                    need=sum(1 / r["odds"] for r in done) / len(done) if done else None, open=sum(r["stake"] for r in rows if r["status"] == "afventer"),
+                    waiting=sum(r["status"] == "afventer" for r in rows))
+    split = lambda f: [dict(name=k, **total([r for r in bets if f(r) == k])) for k in sorted({f(r) for r in bets})]
+    sport = dict(fodbold="Fodbold", nba="NBA", nfl="NFL", cykling="Cykling")
+    return dict(total=total(bets), groups=[
+        dict(title="Appens units, da du spillede", rows=split(lambda r: f"{r['units']} unit{'s' if r['units'] > 1 else ''}" if r["units"] else "Ukendt")),
+        dict(title="Sport", rows=split(lambda r: sport.get(r["sport"], r["sport"]))), dict(title="Bookmaker", rows=split(lambda r: r["book"] or "Ikke angivet"))] if bets else [])
+
+
 def my_list(con):
     items = [dict(r) | dict(text=json.loads(r["detail"])["text"]) for r in con.execute(
-        "SELECT p.*, m.home, m.away, m.date FROM predictions p JOIN matches m ON m.id=p.match_id WHERE p.kind='bruger' "
+        "SELECT p.*, m.home, m.away, m.date, m.kickoff_utc, m.sport, m.league FROM predictions p JOIN matches m ON m.id=p.match_id WHERE p.kind='bruger' "
         "ORDER BY p.id DESC")]
-    done = [i for i in items if i["status"] in ("ramt", "ikke ramt")]
-    return dict(items=items, settled=len(done),
+    done = [i for i in items if i["status"] in ("ramt", "ikke ramt") and i["stake"] is None]
+    return dict(items=items, bets=my_bets([i for i in items if i["stake"] is not None]), settled=len(done),
                 brier=sum((i["p"] - (i["status"] == "ramt")) ** 2 for i in done) / len(done) if done else None)
 
 

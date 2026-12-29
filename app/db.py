@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS predictions(
   id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, kind TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL,
   label TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, p REAL NOT NULL, lo REAL, hi REAL,
   sample INTEGER, confidence TEXT, odds REAL, fair REAL, detail TEXT,
-  actual TEXT, status TEXT NOT NULL DEFAULT 'afventer', settled_at TEXT);
+  actual TEXT, status TEXT NOT NULL DEFAULT 'afventer', settled_at TEXT, stake REAL, book TEXT, units INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_auto ON predictions(match_id, subject, market) WHERE kind='auto';
 CREATE TABLE IF NOT EXISTS props(
   match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, player TEXT NOT NULL, name TEXT NOT NULL, team TEXT NOT NULL,
@@ -101,6 +101,9 @@ def init():
         if "fair" not in {r["name"] for r in con.execute("PRAGMA table_info(outcomes)")}:
             con.execute("ALTER TABLE outcomes ADD COLUMN odds REAL")
             con.execute("ALTER TABLE outcomes ADD COLUMN fair REAL")
+        for name, kind in (("stake", "REAL"), ("book", "TEXT"), ("units", "INTEGER")):  # brugerens egne spil
+            if name not in {r["name"] for r in con.execute("PRAGMA table_info(predictions)")}:
+                con.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
         if "last_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(sources)")}:
             con.execute("ALTER TABLE sources ADD COLUMN last_ok TEXT")
             con.execute("UPDATE sources SET last_ok=last_checked WHERE status='ok'")
