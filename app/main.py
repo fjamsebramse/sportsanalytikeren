@@ -173,6 +173,12 @@ def api_toggle_favorite(f: Favorite):
         return web.toggle_favorite(con, f.kind, f.key, f.label)
 
 
+@app.get("/api/history")
+def api_history():
+    with db.connect() as con:
+        return service.history(con)
+
+
 @app.get("/api/backtest")
 def api_backtest():
     with db.connect() as con:

@@ -35,7 +35,7 @@ Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/work
 2. Vælg *Actions → Opdater appen → Run workflow*. Første gang tager typisk 15-25 minutter.
 3. Åbn adressen under *Settings → Pages* på telefonen, og læg den på hjemmeskærmen.
 
-Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL. Hvert udfald får 1-5 units: en halv Kelly-indsats, hvor 1 unit som standard er 10 kr. Reglerne står i `units()` i `app/service.py` og `static/app.js`, og facit samles i `unit_log`.
+Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL. Hvert udfald får 1-5 units: en halv Kelly-indsats, hvor 1 unit som standard er 10 kr. Reglerne står i `units()` i `app/service.py` og `static/app.js`, og facit samles i `unit_log`. Udfald med mindst 3 units gemmes i `tips` med låste odds og vises under *Mere, Historik* med hitrate og resultat.
 
 Siden *Status og kilder* (under *Mere*) i appen tjekker selv kilder, resultater, sæsonskift, træfsikkerhed, tidsplan og sikkerhedskopi, og forsiden
 viser en besked, når noget kræver handling. GitHub kan stoppe tidsplaner efter 60 dage uden ændringer; appen siger til 14 dage

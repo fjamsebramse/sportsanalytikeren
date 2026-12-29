@@ -838,3 +838,21 @@ def test_unit_log_is_settled_without_storing_odds(client):
         got = [r for r in service.unit_record(con) if r["units"] == 3][0]
         assert got["settled"] == 1 and got["hit_rate"] == 1
         con.execute("DELETE FROM unit_log")
+
+
+def test_tips_lock_first_odds_and_count_money(client):
+    with db.connect() as con:
+        ms = con.execute("SELECT * FROM matches WHERE home_goals IS NOT NULL AND home_goals<>away_goals LIMIT 3").fetchall()
+        for m, won, odds in zip(ms, (True, False, True), (2.5, 1.8, 2.0)):
+            home = m["home_goals"] > m["away_goals"]
+            sel = ("home" if home else "away") if won else ("away" if home else "home")
+            stat = "goals" if m["sport"] == "fodbold" else "points"
+            con.execute("INSERT INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds) VALUES(?,?,'hold',?,NULL,?,'TEST',4,.6,?,'TEST',?)",
+                        (db.now(), m["id"], f"{stat}:vinder", sel, odds, odds))
+        service.settle(con)
+        h = service.history(con)
+        assert (h["total"]["settled"], h["total"]["hits"], h["total"]["staked"]) == (3, 2, 12)
+        assert h["total"]["profit"] == pytest.approx(4 * 1.5 - 4 + 4) and h["total"]["beat"] == 0
+        assert [g["title"] for g in h["groups"]] == ["Units", "Sport", "Type spil"] and h["groups"][0]["rows"][0]["name"] == "4 units"
+        con.execute("DELETE FROM tips")
+    assert client.get("/api/history").json()["items"] == []

@@ -201,7 +201,7 @@ async function toplist() {
     const ev = p * odds - 1;
     return `<span class="bm small"><span><small>${esc(from)}</small><b>${num(odds, 2)}</b></span><span><small>${fair ? "Bookmakers chance" : "Inkl. margin"}</small><b>${pct(fair || 1 / odds)}</b></span><span><small>Forskel</small><b>${signed(p - (fair || 1 / odds), "pp")}</b></span><span><small>Forventet værdi</small><b>${signed(ev, "%")}</b></span>${all?.length > 1 ? `<span class="all">${all.map(x => `${esc(x.book)} ${num(x.odds, 2)}`).join(" · ")}</span>` : ""}</span>`; };
   const notes = line => line != null && line % 1 === 0 ? `<span class="foot small muted">Ender det præcis på grænsen, får du indsatsen retur. Procenten gælder, når det ikke sker.</span>` : "";
-  app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""}</p>
+  app.innerHTML = `<h1>Topliste</h1><p class="sub">Alle udfald de næste ${d.days} dage efter chance.${d.day ? ` Beregnet ${day(d.day)}.` : ""} <a href="#/historik">Se tidligere forslag</a></p>
   <div id="sport">${chips("Sport", SPORTS, best.sport)}</div>
   <div id="sort">${chips("Sortér", {"": "Højeste chance", units: "Flest units"}, best.sort)}</div>
   <label class="switch"><input type="checkbox" id="only"${best.only ? " checked" : ""}><span>Skjul udfald med "ikke" og "under"</span></label>
@@ -212,7 +212,7 @@ async function toplist() {
     <label>Konfidens<select id="conf"><option value="">Alle</option><option value="middel">Mindst middel</option><option value="høj">Kun høj</option></select></label>
     <label>Units<select id="least"><option value="1">Alle</option><option value="2">Mindst 2</option><option value="3">Mindst 3</option><option value="4">Mindst 4</option><option value="5">Kun 5</option></select></label>
     <label>Kroner pr. unit<input id="stake" inputmode="decimal" size="6" value="${String(stake()).replace(".", ",")}"></label></div></details>
-  <div id="out"></div>${fold("Sådan læser du listen", `<p><strong>Units</strong> er indsatsen fra 1 til 5. 1 unit er det beløb, du vælger under "Flere filtre", og bør højst være 1 % af det, du har sat af til spil. Units er en halv indsats efter Kelly-formlen, som ser på både chance og odds: En lav chance giver få units, selv om oddsene er høje. Chancen er her midt mellem modellens og bookmakerens. 1 unit betyder høj usikkerhed eller ingen værdi, og det er de svageste spil på listen. Lav konfidens, stor uenighed med bookmakeren og manglende odds holder tallet nede, og 5 kræver høj konfidens. Flere spil på samme kamp hænger sammen, så læg ikke fuld indsats på dem alle. Skalaen er ny og ikke bevist. Se kontrollen under <a href="#/model">Modelkvalitet</a>.</p><p>En høj procent betyder, at udfaldet er sandsynligt, ikke at det er et godt spil. "Fair odds" er modellens egne: 1 delt med chancen. Først når bookmakeren giver mere, er der værdi ifølge modellen.</p><p>Bookmakernes odds vises, når kilderne har dem: Oddset (Danske Spil) og Unibets internationale udgave via PropLine og ellers nflverse til NFL, som ikke oplyser bookmakeren. Superligaen og cykling er ikke med. De højeste odds står først. Odds kan have ændret sig, så tjek dem hos bookmakeren. "Bookmakers chance" er regnet uden margin og er et gennemsnit, når der er flere, og "Forskel" er modellens chance minus den. "Forventet værdi" er det gennemsnitlige afkast, hvis modellen har ret. Til andre udfald kan du indtaste odds på kampens side og gemme udfaldet; så vises de her som "Dine odds".</p><p>I test har bookmakeren ramt bedre end modellen i NFL. En stor forskel skyldes derfor oftere, at modellen mangler viden, end at oddsene er gode.</p><p>Modellen kender ikke skader i NBA og fodbold og ved ikke, om en målscorer er på holdet. De øverste udfald rammer derfor typisk lidt sjældnere, end procenten siger. Spillerlinjer ligger tæt på modellens forventning; andre grænser vælger du på kampens side.</p>`)}${await sourceLine("nflverse", "openfootball", "openligadb", "wikipedia", "wikidata", "propline")}`;
+  <div id="out"></div>${fold("Sådan læser du listen", `<p><strong>Units</strong> er indsatsen fra 1 til 5. 1 unit er det beløb, du vælger under "Flere filtre", og bør højst være 1 % af det, du har sat af til spil. Units er en halv indsats efter Kelly-formlen, som ser på både chance og odds: En lav chance giver få units, selv om oddsene er høje. Chancen er her midt mellem modellens og bookmakerens. 1 unit betyder høj usikkerhed eller ingen værdi, og det er de svageste spil på listen. Lav konfidens, stor uenighed med bookmakeren og manglende odds holder tallet nede, og 5 kræver høj konfidens. Flere spil på samme kamp hænger sammen, så læg ikke fuld indsats på dem alle. Skalaen er ny og ikke bevist. Se resultaterne under <a href="#/historik">Historik</a>.</p><p>En høj procent betyder, at udfaldet er sandsynligt, ikke at det er et godt spil. "Fair odds" er modellens egne: 1 delt med chancen. Først når bookmakeren giver mere, er der værdi ifølge modellen.</p><p>Bookmakernes odds vises, når kilderne har dem: Oddset (Danske Spil) og Unibets internationale udgave via PropLine og ellers nflverse til NFL, som ikke oplyser bookmakeren. Superligaen og cykling er ikke med. De højeste odds står først. Odds kan have ændret sig, så tjek dem hos bookmakeren. "Bookmakers chance" er regnet uden margin og er et gennemsnit, når der er flere, og "Forskel" er modellens chance minus den. "Forventet værdi" er det gennemsnitlige afkast, hvis modellen har ret. Til andre udfald kan du indtaste odds på kampens side og gemme udfaldet; så vises de her som "Dine odds".</p><p>I test har bookmakeren ramt bedre end modellen i NFL. En stor forskel skyldes derfor oftere, at modellen mangler viden, end at oddsene er gode.</p><p>Modellen kender ikke skader i NBA og fodbold og ved ikke, om en målscorer er på holdet. De øverste udfald rammer derfor typisk lidt sjældnere, end procenten siger. Spillerlinjer ligger tæt på modellens forventning; andre grænser vælger du på kampens side.</p>`)}${await sourceLine("nflverse", "openfootball", "openligadb", "wikipedia", "wikidata", "propline")}`;
   $("#days").value = best.days; $("#who").value = best.who; $("#conf").value = best.conf; $("#least").value = best.units;
   let shown = 50;
   const draw = () => {
@@ -241,10 +241,40 @@ async function toplist() {
   $("#only").onchange = e => { localStorage.setItem("kun-ja", e.target.checked ? "1" : "0"); set("only")(e.target.checked); };
   draw();
 }
+/* ---------- Historik ---------- */
+const money = u => { const v = Math.round(u * stake() * 100) / 100, z = Math.abs(v) < .005; return `${z ? "" : v > 0 ? "+" : "−"}${num(Math.abs(v), v % 1 ? 2 : 0)} kr.`; };
+const past = {show: "", shown: 40};
+async function historyPage() {
+  const d = await api("history"), t = d.total, src = await sourceLine("propline", "nflverse", "openfootball", "openligadb", "wikipedia"), roi = x => x.staked ? signed(x.profit / x.staked, "%") : "–";
+  const rows = {"": "Alle", afventer: "Afventer", afgjort: "Afgjorte"};
+  app.innerHTML = `<h1>Historik</h1><p class="sub">Appen gemmer selv alle udfald med mindst ${d.least} units som forslag og henter resultatet. Odds og units er låst fra første gang, forslaget kom frem.</p>
+  <section><dl class="stats">${[["Hitrate", t.settled ? pct(t.hits / t.settled) : "–", t.settled ? `${num(t.hits)} af ${num(t.settled)}. ${pct(t.need)} giver nul` : "Ingen afgjort endnu"],
+    ["Resultat", t.settled ? money(t.profit) : "–", `Ved ${num(stake(), stake() % 1 ? 2 : 0)} kr. pr. unit`], ["Afkast", roi(t), t.settled ? `Af ${money(t.staked).replace("+", "")} i indsats` : "Gevinst i forhold til indsats"], ["Afventer", num(d.items.filter(i => i.status === "afventer").length), `Af ${num(t.saved)} forslag i alt`]]
+    .map(([k, v, s]) => `<div><dt>${k}</dt><dd><b>${v}</b><small>${s}</small></dd></div>`).join("")}</dl>
+  ${t.settled < 200 ? `<p class="note" style="margin-top:14px">${t.settled ? `Kun ${num(t.settled)} forslag er afgjort. ` : ""}Tallene siger først noget sikkert efter mindst 200 afgjorte forslag. Før det kan held og uheld fylde det meste.</p>` : ""}</section>
+  ${d.items.length ? fold("Fordelt på units, sport og type", d.groups.map(g => `<h3>${esc(g.title)}</h3>${table(["", "Forslag", "Afgjort", "Hitrate", "Giver nul", "Resultat", "Afkast"], g.rows.map(r => [esc(r.name), num(r.saved), num(r.settled), r.settled ? pct(r.hits / r.settled) : "–", r.settled ? pct(r.need) : "–", r.settled ? money(r.profit) : "–", roi(r)]))}`).join("")
+    + `<p class="small muted">"Giver nul" er den hitrate, der skulle til for hverken at vinde eller tabe til de gemte odds.${t.beat != null ? ` Forslagenes odds var i gennemsnit ${pct(Math.abs(t.beat), 1)} ${t.beat >= 0 ? "højere" : "lavere"} end de sidste odds før kampstart. Er de fast højere, er det et tidligt tegn på, at forslagene er gode.` : ""}</p>`) : ""}
+  <div id="which">${chips("Vis", rows, past.show)}</div><div id="tips"></div>
+  <p class="small muted">Gevinst og tab er beregnet, som om du havde spillet alle forslag. Der gemmes højst ét forslag pr. marked i en kamp. Ved annullering går indsatsen retur. Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
+  const draw = () => {
+    const list = d.items.filter(i => !past.show || (past.show === "afventer") === (i.status === "afventer"));
+    const wait = list.filter(i => i.status === "afventer").reverse();  // næste kamp først, derefter de nyeste resultater
+    list.splice(0, list.length, ...wait, ...list.filter(i => i.status !== "afventer"));
+    const res = i => i.status === "afventer" ? "Afventer" : i.status === "annulleret" ? `Annulleret (${esc(i.actual)}), 0 kr.` : `${i.status === "ramt" ? "Ramt" : "Ikke ramt"} (${esc(i.actual)}), ${money(i.units * (i.status === "ramt" ? i.odds - 1 : -1))}`;
+    $("#tips").innerHTML = list.length ? `<div class="cards">${list.slice(0, past.shown).map(i => `<section class="card"><div class="row"><div><strong>${esc(i.text)}</strong><div class="small">${link("kamp", i.match_id, versus(i))}<span class="muted">, ${esc(i.league)}, ${day(localDay(i))}</span></div></div><b class="pbig">${chance(i.p)}</b></div>
+      <p class="small muted">${i.units} units (${num(i.units * stake(), stake() % 1 ? 2 : 0)} kr.) til odds ${num(i.odds, 2)} hos ${esc(i.book)}, gemt ${stamp(i.created_at)}.${Math.abs(i.last_odds - i.odds) > .004 ? ` Senest hentede odds: ${num(i.last_odds, 2)}.` : ""}</p>
+      <span class="state ${{ramt: "hit", "ikke ramt": "miss"}[i.status] || ""}">${res(i)}</span></section>`).join("")}</div>${list.length > past.shown ? `<button id="more" class="wide-btn">Vis flere</button>` : ""}`
+      : `<section class="empty"><p>${d.items.length ? "Ingen forslag her endnu." : "Der er ingen forslag endnu."}</p><p class="muted">Nye forslag gemmes automatisk, når appen opdaterer.</p></section>`;
+    if ($("#more")) $("#more").onclick = () => { past.shown += 40; draw(); };
+  };
+  bindChips($("#which"), v => { past.show = v; past.shown = 40; draw(); });
+  draw();
+}
 async function more() {
   const bad = (await upkeep(await api("status"))).filter(c => !c.ok).length;
   app.innerHTML = `<h1>Mere</h1><section class="list menu">
     <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
+    <a class="fix two" href="#/historik"><span class="t"><span>Historik</span><span class="muted small">Appens forslag med resultat, hitrate og gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/model"><span class="t"><span>Modelkvalitet</span><span class="muted small">Se, hvor godt modellen har ramt i test og i praksis</span></span><span class="go" aria-hidden="true">›</span></a>
     ${WEB ? `<a class="fix two" href="#/min-liste"><span class="t"><span>Sikkerhedskopi</span><span class="muted small">Gem eller indlæs din liste og dine favoritter</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}</section>`;
 }
@@ -585,8 +615,8 @@ async function sourcesPage() {
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": list, favoritter: favorites, topliste: toplist, mere: more, model, kilder: sourcesPage};
-const TAB = {kamp: "", hold: "", spiller: "", model: "mere", kilder: "mere"};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": list, favoritter: favorites, topliste: toplist, mere: more, model, historik: historyPage, kilder: sourcesPage};
+const TAB = {kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));

@@ -613,6 +613,11 @@ def settle(con):
         res = outcome(con, r, get_match(con, r["match_id"]))
         if res:
             con.execute("UPDATE unit_log SET status=? WHERE rowid=?", (res[0], r["id"]))
+    for r in con.execute("SELECT t.rowid AS id, t.* FROM tips t JOIN matches m ON m.id=t.match_id WHERE t.status='afventer' "
+                         "AND m.home_goals IS NOT NULL").fetchall():
+        res = outcome(con, r, get_match(con, r["match_id"]))
+        if res:
+            con.execute("UPDATE tips SET status=?, actual=? WHERE rowid=?", (*res, r["id"]))
     return n
 
 
@@ -770,26 +775,59 @@ def units(p, confidence, odds, fair):
     return max(1, min(5 if confidence == "høj" else 4, math.floor(k + .5)))
 
 
+TIP = 3  # fra så mange units er et udfald et forslag
+
+
 def log_units(con):
-    """Gem units før kampstart, så de kan holdes op mod facit. Odds gemmes ikke, kun den nødvendige træfsikkerhed i trin på 5 pp."""
+    """Gem units før kampstart, så de kan holdes op mod facit. Odds gemmes ikke, kun den nødvendige træfsikkerhed i trin på 5 pp.
+    Undtagelsen er de få udfald med mindst TIP units: de er appens forslag og låses med odds og units, første gang de opstår."""
     books, seen = {}, prices(con)
     if not seen["updated"] or datetime.now(timezone.utc) - datetime.fromisoformat(seen["updated"]) > timedelta(1):
         return 0
-    for *key, _, odds, fair in seen["items"]:
+    for *key, book, odds, fair in seen["items"]:
         if fair:
-            books.setdefault(tuple(key), []).append((odds, fair))
+            books.setdefault(tuple(key), []).append((odds, fair, book))
     ms = {m["id"]: m for m in upcoming(con)}
-    rows = []
+    rows, tips = [], []
     for r in con.execute("SELECT * FROM outcomes"):
         m, key = ms.get(r["match_id"]), tuple(r[k] for k in ("match_id", "subject", "market", "line", "selection"))
         # Uden kendt starttid gemmes kun kampe fra i morgen, så intet gemmes efter kampstart.
         if key not in books or not m or (m["kickoff_utc"][:16] <= db.now()[:16] if m["kickoff_utc"] else m["date"] <= today()):
             continue
-        odds, fair = max(o for o, _ in books[key]), sum(f for _, f in books[key]) / len(books[key])
-        rows.append((*key, units(r["p"], r["confidence"], odds, fair), round(r["p"], 3), max(.05, round(20 / odds) / 20)))
+        (odds, _, book), fair = max(books[key], key=lambda x: x[0]), sum(x[1] for x in books[key]) / len(books[key])
+        n = units(r["p"], r["confidence"], odds, fair)
+        con.execute("UPDATE tips SET last_odds=? WHERE match_id=? AND subject=? AND market=? AND line IS ? AND selection=? AND status='afventer'", (odds, *key))
+        if n >= TIP:
+            tips.append((db.now(), *key, r["text"], n, round(r["p"], 4), odds, book, odds))
+        rows.append((*key, n, round(r["p"], 3), max(.05, round(20 / odds) / 20)))
     con.executemany("DELETE FROM unit_log WHERE status='afventer' AND match_id=?", {(r[0],) for r in rows})
     con.executemany("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need) VALUES(?,?,?,?,?,?,?,?)", rows)
+    # Kun ét forslag pr. marked i en kamp. Det første står fast, også hvis units eller odds ændrer sig.
+    con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", sorted(tips, key=lambda t: -t[7]))
     return len(rows)
+
+
+def tip_sum(rows):
+    """Indsats og resultat i units. Annullerede spil giver indsatsen retur og tæller ikke med."""
+    done = [r for r in rows if r["status"] in ("ramt", "ikke ramt")]
+    won = sum(r["status"] == "ramt" for r in done)
+    return dict(saved=len(rows), settled=len(done), hits=won, staked=sum(r["units"] for r in done),
+                profit=sum(r["units"] * (r["odds"] - 1 if r["status"] == "ramt" else -1) for r in done),
+                need=sum(1 / r["odds"] for r in done) / len(done) if done else None,
+                beat=sum(r["odds"] / r["last_odds"] - 1 for r in done) / len(done) if done else None)
+
+
+def history(con):
+    """Appens egne forslag med resultat, nyeste kamp først."""
+    items = [dict(r) for r in con.execute("SELECT t.*, m.home, m.away, m.date, m.kickoff_utc, m.league, m.sport FROM tips t JOIN matches m ON m.id=t.match_id "
+                                          "ORDER BY m.date DESC, m.kickoff_utc DESC, t.units DESC, t.text")]
+    kinds = {"vinder": "Vinder", "total": "Samlet antal mål eller point", "handicap": "Handicap", "hjemme": "Et holds mål eller point", "ude": "Et holds mål eller point"}
+    by_units = lambda r: f"{r['units']} units"
+    split = lambda f: [dict(name=k, **tip_sum([r for r in items if f(r) == k])) for k in sorted({f(r) for r in items}, reverse=f is by_units)]
+    return dict(least=TIP, items=items, total=tip_sum(items), groups=[
+        dict(title="Units", rows=split(by_units)), dict(title="Sport", rows=split(lambda r: dict(fodbold="Fodbold", nba="NBA", nfl="NFL").get(r["sport"], r["sport"]))),
+        dict(title="Type spil", rows=split(lambda r: kinds.get(r["market"].split(":")[-1], "Spillere")))])
 
 
 def unit_record(con):

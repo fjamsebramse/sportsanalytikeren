@@ -151,7 +151,7 @@ def build(out, with_runtime=True):
         con.close()
         (out / "data" / "sport.db.gz").write_bytes(gzip.compress(slim.read_bytes(), 9, mtime=0))
     # Vises med det samme, mens telefonen gør beregningerne klar.
-    first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest", "outcomes")}
+    first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest", "outcomes", "history")}
     (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), answers=first)), "utf-8")
     with db.connect() as con:
         (out / "data" / "odds.json").write_text(json.dumps(service.prices(con)), "utf-8")
