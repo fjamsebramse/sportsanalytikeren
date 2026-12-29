@@ -16,6 +16,8 @@ from .stats import Unavailable
 STATIC = Path(__file__).parent.parent / "static"
 _lock = threading.Lock()
 
+turn = threading.Lock()  # én beregning ad gangen: tråde, der læser databasen samtidig, bremser hinanden mange gange
+
 
 def update_sources():
     with _lock:
@@ -78,6 +80,15 @@ class EstimateIn(BaseModel):
 
 class SaveIn(EstimateIn):
     selection: str
+    stake: float | None = None
+    price: float | None = None
+    book: str | None = Field(None, max_length=60)
+    units: int | None = None
+
+
+class ResultIn(BaseModel):
+    id: int
+    status: str
 
 
 class Favorite(BaseModel):
@@ -88,20 +99,20 @@ class Favorite(BaseModel):
 
 @app.get("/api/status")
 def api_status():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.status(con)
 
 
 @app.get("/api/matches")
 def api_matches(sport: str | None = None, league: str | None = None, date_from: str | None = None,
                 date_to: str | None = None):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.upcoming(con, sport, league, date_from, date_to)[:150]
 
 
 @app.get("/api/outcomes")
 def api_outcomes():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         if not con.execute("SELECT 1 FROM outcomes WHERE day=?", (service.today(),)).fetchone():
             service.rank(con)
         return service.outcomes(con)
@@ -109,79 +120,85 @@ def api_outcomes():
 
 @app.get("/api/prices")
 def api_prices():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.prices(con)
 
 
 @app.get("/api/match")
 def api_match(id: str):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.match_detail(con, id)
 
 
 @app.get("/api/team")
 def api_team(name: str, league: str):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.team_page(con, name, league)
 
 
 @app.get("/api/player")
 def api_player(id: str):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.player_page(con, id)
 
 
 @app.get("/api/search")
 def api_search(q: str):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.search(con, q)
 
 
 @app.post("/api/estimate")
 def api_estimate(b: EstimateIn):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.estimate(con, **b.model_dump())
 
 
 @app.get("/api/list")
 def api_list():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.my_list(con)
 
 
 @app.post("/api/list")
 def api_save(b: SaveIn):
-    with db.connect() as con:  # Beregnes igen på serveren, så gemte tal altid er modellens egne.
+    with turn, db.connect() as con:  # Beregnes igen på serveren, så gemte tal altid er modellens egne.
         return web.save(con, **b.model_dump())
+
+
+@app.post("/api/result")
+def api_result(r: ResultIn):
+    with turn, db.connect() as con:
+        return web.result(con, r.id, r.status)
 
 
 @app.delete("/api/list/{pid}")
 def api_delete(pid: int):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return web.remove(con, pid)
 
 
 @app.get("/api/favorites")
 def api_favorites():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return web.favorites(con)
 
 
 @app.post("/api/favorites")
 def api_toggle_favorite(f: Favorite):
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return web.toggle_favorite(con, f.kind, f.key, f.label)
 
 
 @app.get("/api/history")
 def api_history():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return service.history(con)
 
 
 @app.get("/api/backtest")
 def api_backtest():
-    with db.connect() as con:
+    with turn, db.connect() as con:
         return web.backtests(con)
 
 

@@ -35,7 +35,11 @@ Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/work
 2. Vælg *Actions → Opdater appen → Run workflow*. Første gang tager typisk 15-25 minutter.
 3. Åbn adressen under *Settings → Pages* på telefonen, og læg den på hjemmeskærmen.
 
-Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL. Hvert udfald får 1-5 units: en halv Kelly-indsats, hvor 1 unit som standard er 10 kr. Chancen er markedets (Pinnacle og mindst to andre), ikke modellens, fordi modellen ikke har slået bookmakerne i test. Reglerne står i `units()` i `app/service.py` og `static/app.js`, og facit samles i `unit_log`. Udfald med mindst 2 units gemmes i `tips` med låste odds og vises under *Mere, Historik* med hitrate og resultat.
+Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL. Udfald med mindst 1 % værdi får 1-5 units, resten viser "Intet spil". Units er en halv Kelly-indsats, hvor 1 unit som standard er 10 kr. Chancen er markedets (Pinnacle og mindst to andre), ikke modellens, fordi modellen ikke har slået bookmakerne i test. Reglerne står i `units()` i `app/service.py` og `static/app.js`, og facit samles i `unit_log`. Udfald med mindst 1 unit gemmes i `tips` med låste odds og vises under *Mere, Historik* med hitrate og resultat.
+
+Fanen *Forslag* viser kun udfald med units, det bedste i hver kamp først, med det laveste odds, der stadig giver værdi. Fanen *Spillere* viser de spillerodds, der er bedst ifølge modellen. De får ikke units, fordi bookmakerne kun sætter odds på "ja", så markedets chance er ukendt. De bedste gemmes i `tips` med metoden `spiller` som kontrol.
+
+Knappen *Spillet* ved et udfald registrerer et spil, du selv har placeret, med dine odds, beløb og bookmaker. *Min liste* → *Mine spil* viser resultat i kroner, hitrate og afkast. Appen afgør spillet, når resultatet er hentet, og du kan rette det, hvis bookmakeren har afgjort anderledes. Spillene ligger kun i telefonens browser og følger med i sikkerhedskopien. De kan kun registreres før kampstart.
 
 Siden *Status og kilder* (under *Mere*) i appen tjekker selv kilder, resultater, sæsonskift, træfsikkerhed, tidsplan og sikkerhedskopi, og forsiden
 viser en besked, når noget kræver handling. GitHub kan stoppe tidsplaner efter 60 dage uden ændringer; appen siger til 14 dage
@@ -55,12 +59,18 @@ kilderne nedenfor, og hver del har fortsat sin egen licens.
 | Superliga, A-League | Samme | Wikipedia |
 | Cykling, WorldTour | Vinder, top 3, top 10 i endagsløb og samlet klassement | Wikidata (startlister, placeringer), Wikipedia (kalender) |
 
-Ikke dækket, fordi ingen åben kilde klart må bruges: spillerstatistik i NBA, skud på mål, hjørnespark, opstillinger,
-kort og skader uden for NFL. Cykling dækker ikke etaper og løb uden for WorldTour.
+Kort (gult eller rødt) og assists pr. spiller vurderes i Premier League, LaLiga, Serie A og Bundesliga, når PropLine har tal for
+mindst 85 % af ligaens kampe. I A-League har kilden for få kampe, og Superligaen dækker den ikke. Modellen (`app/props.py`) er
+målt på anden halvdel af den aktuelle sæson, og chancen gælder, hvis spilleren kommer på banen.
+
+Ikke dækket, fordi ingen åben kilde klart må bruges: spillerstatistik i NBA, skud på mål, hjørnespark, opstillinger
+og skader uden for NFL. Cykling dækker ikke etaper og løb uden for WorldTour.
 
 ## Kilder og vilkår
 
-Alle kilder er gratis, uden nøgle, og må hentes automatisk.
+Alle kilder er gratis og må hentes automatisk. Kun PropLine kræver en nøgle og er ikke open source.
+PropLines kampstatistik må ikke udgives som datasæt. Rådata ligger derfor kun i GitHubs byggecache (`data/kampdata`), og den
+offentlige database har alene beregningerne. Forsvinder cachen, hentes sæsonen igen over en til to døgns kørsler.
 
 - **nflverse** (CC-BY-4.0): kildeangivelse kræves. Licensen er nflverse's egen; dele af data stammer oprindeligt fra
   NFL og Pro Football Reference, som har egne vilkår.

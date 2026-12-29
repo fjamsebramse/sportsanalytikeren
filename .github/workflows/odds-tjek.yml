@@ -20,6 +20,6 @@ jobs:
           key: kampdata-x
           restore-keys: kampdata-
       - run: pip install -r requirements.txt
-      - run: python -m app.proeve https://fjamsebramse.github.io/sportsanalytikeren
+      - run: python -m app.sonde
         env:
           PROPLINE_KEY: ${{ secrets.PROPLINE_KEY }}
