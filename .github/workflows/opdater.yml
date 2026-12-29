@@ -34,12 +34,22 @@ jobs:
         with:
           path: data/pyodide-*
           key: motor-${{ hashFiles('app/publish.py') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/kampdata
+          key: kampdata-${{ github.run_id }}
+          restore-keys: kampdata-
       - run: |
           export KODE_DATO="$(git log -1 --format=%cI)"
           python -m app.cli publish site "$ADRESSE"
         env:
           PROPLINE_KEY: ${{ secrets.PROPLINE_KEY }}
           ADRESSE: ${{ steps.pages.outputs.base_url }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('data/kampdata/kampdata.db') != ''
+        with:
+          path: data/kampdata
+          key: kampdata-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

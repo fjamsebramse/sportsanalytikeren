@@ -892,3 +892,29 @@ def test_adjust_keeps_average_match():
     assert teams.adjust(1.6, 1.2, 1.4, 1.6 / 1.4, 1.2 / 1.4, prm) == (pytest.approx(1.6), pytest.approx(1.2))
     mh, ma = teams.adjust(2.6, .8, 1.4, 1.6 / 1.4, 1.2 / 1.4, prm)
     assert mh + ma == pytest.approx(2.8 + .5 * .6) and mh - ma == pytest.approx(.4 + 1.3 * 1.4)
+
+
+def test_player_stats_are_collected_once_and_kept_apart(tmp_path, monkeypatch):
+    import httpx
+    from datetime import date
+    from app.sources import spillerdata as sd
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "sport.db")
+    monkeypatch.setenv("PROPLINE_KEY", "x")
+    monkeypatch.setattr(sd.time, "sleep", lambda s: None)
+    calls = []
+    stats = [dict(player_name=f"S{i}", player_id=f"espn:{i}", team_abbr="AAA" if i < 11 else "BBB", stat_type=k, stat_value=v)
+             for i in range(22) for k, v in dict(yellow_cards=float(i == 3), red_cards=float(i == 4), assists=2. * (i == 5), minutes=90. * (i != 21), started=1.).items()]
+
+    def answer(req):
+        calls.append(req.url.path)
+        if req.url.path.endswith("/scores"):
+            hit = "epl" in req.url.path and req.url.params["date_from"] <= "2026-08-20" <= req.url.params["date_to"]
+            return httpx.Response(200, json=[dict(id="1", commence_time="2026-08-20T18:00:00Z", home_team="A", away_team="B", status="final")] if hit else [])
+        return httpx.Response(200, json=dict(stats=stats), headers={"x-daily-remaining": "900"})
+    c = httpx.Client(transport=httpx.MockTransport(answer))
+    assert sd.collect(c, today=date(2026, 9, 1)) == 1 and sd.collect(c, today=date(2026, 9, 1)) == 0
+    assert sum(p.endswith("/stats") for p in calls) == 1
+    con = sd.connect()
+    assert con.execute("SELECT COUNT(*), SUM(cards), SUM(assists) FROM lines").fetchone()[:] == (21, 2, 2)
+    con.close()
+    assert sd.path().parent != db.DB_PATH.parent  # ligger ikke sammen med den database, som udgives

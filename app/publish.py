@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 
 from . import backtest, db, service, web
-from .sources import SOURCES
+from .sources import SOURCES, spillerdata
 from .sources.base import Client
 
 ROOT = Path(__file__).parent
@@ -53,6 +53,15 @@ def counts():
         return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("matches", "player_games", "race_riders", "predictions")}
 
 
+def players():
+    """Kort og assists. En fejl her må ikke stoppe resten af siden."""
+    try:
+        with Client(timeout=60) as c:
+            spillerdata.collect(c)
+    except Exception as e:
+        print(f"[spillerdata] fejl: {type(e).__name__}")
+
+
 def refresh():
     before = counts()
     changed = False
@@ -61,6 +70,8 @@ def refresh():
             due = service.update_due(con, sid)
         got = bool(due and source.run())
         changed |= got and sid != "propline"  # nye odds ændrer ikke modellen
+        if due and sid == "propline":
+            players()
     after = counts()
     for t, n in before.items():
         if after[t] < .95 * n:
