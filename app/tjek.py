@@ -54,7 +54,20 @@ def main():
         kontrol(con)
         for r in con.execute("SELECT m.league, p.book, p.market, COUNT(DISTINCT m.id), COUNT(*) FROM prices p JOIN matches m ON m.id=p.match_id GROUP BY 1,2,3"):
             print(*r, sep=" | ")
-        print(service.rank(con), "udfald på toplisten,", len(service.prices(con)["items"]), "sammenligninger med bookmakere")
+        n, d = service.rank(con), service.prices(con)
+        best, sure = {}, {tuple(k): (p, b) for *k, p, b in d["market"]}
+        for *k, _, o, _ in d["items"]:
+            best[tuple(k)] = max(o, best.get(tuple(k), 0))
+        kinds = {}
+        for k, o in best.items():
+            if k[1] != "hold":
+                g = kinds.setdefault(k[2], [0, 0, 0, 0])
+                g[0] += 1
+                g[1] += k in sure
+                g[2] += bool(k in sure and service.units(o, *sure[k]))
+                g[3] += bool(k in sure and sure[k][0] * o - 1 > .15)
+        print("Spillerodds (marked: udfald, med markedets chance, med units, mistænkeligt høje):", kinds)
+        print(n, "udfald på toplisten,", len(d["items"]), "sammenligninger med bookmakere")
 
 
 if __name__ == "__main__":

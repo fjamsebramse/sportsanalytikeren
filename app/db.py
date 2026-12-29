@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS props(
   match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, player TEXT NOT NULL, name TEXT NOT NULL, team TEXT NOT NULL,
   p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, games INTEGER, hits INTEGER, minutes REAL, recent INTEGER, rate REAL, base REAL, opp REAL, side REAL,
   value INTEGER, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, subject, market));
+CREATE TABLE IF NOT EXISTS nba_props(
+  match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL NOT NULL, name TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL,
+  books INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 1, value REAL, done INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, subject, market, line));
 CREATE TABLE IF NOT EXISTS prices(
   match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, book TEXT NOT NULL,
   odds REAL NOT NULL, seen TEXT NOT NULL);

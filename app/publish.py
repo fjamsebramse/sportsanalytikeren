@@ -17,8 +17,8 @@ from pathlib import Path
 
 import httpx
 
-from . import backtest, db, service, web
-from .sources import SOURCES, spillerdata
+from . import backtest, db, nba, service, web
+from .sources import SOURCES, propline, spillerdata
 from .sources.base import Client
 
 ROOT = Path(__file__).parent
@@ -33,7 +33,7 @@ FILES = {
     "python_stdlib.zip": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28",
     "pyodide-lock.json": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010",
     NUMPY: "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf"}
-CODE = ("__init__", "backtest", "cycling", "db", "players", "props", "scorers", "service", "stats", "teams", "web")
+CODE = ("__init__", "backtest", "cycling", "db", "nba", "players", "props", "scorers", "service", "stats", "teams", "web")
 
 
 def restore(address):
@@ -54,7 +54,7 @@ def counts():
 
 
 def players():
-    """Kort og assists. En fejl her må ikke stoppe resten af siden."""
+    """Kort, assists og facit til NBA-spillere. En fejl her må ikke stoppe resten af siden."""
     try:
         with Client(timeout=60) as c:
             spillerdata.collect(c)
@@ -62,6 +62,11 @@ def players():
             spillerdata.assess(con)
     except Exception as e:
         print(f"[spillerdata] fejl: {type(e).__name__}")
+    try:
+        with Client(timeout=60) as c, db.connect() as con:
+            nba.results(con, c, propline.API + propline.SPORTS["NBA"], {"X-API-Key": os.environ["PROPLINE_KEY"]}, propline.team, spillerdata.KEEP // 4)
+    except Exception as e:
+        print(f"[nba] fejl: {type(e).__name__}")
 
 
 def refresh():
