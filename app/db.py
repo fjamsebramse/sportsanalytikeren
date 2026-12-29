@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS outcomes(
   day TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
   text TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, confidence TEXT NOT NULL,
   odds REAL, fair REAL);
+CREATE TABLE IF NOT EXISTS unit_log(
+  match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
+  units INTEGER NOT NULL, p REAL NOT NULL, need REAL NOT NULL, status TEXT NOT NULL DEFAULT 'afventer');
+CREATE INDEX IF NOT EXISTS ix_unit_log ON unit_log(match_id);
 CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
 CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
 """

@@ -5,7 +5,10 @@ import sqlite3
 import zipfile
 import math
 import random
+import shutil
+import subprocess
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -803,3 +806,35 @@ def test_half_lines_and_propline_status():
     assert service.main_line({3.0: even, 2.5: {"a": {"over": 1.5, "under": 2.5}}}, None) == 2.5  # hel grænse kan gå retur
     assert service.main_line({3.0: even}, None) == 3.0
     assert "propline" in service.SOURCE_NAME  # ellers vises kilden og fejl i den ikke
+
+
+UNIT_CASES = [(.71, "høj", 1.69, .57, 5), (.71, "middel", 1.69, .57, 4), (.71, "lav", 1.69, .57, 1), (.14, "høj", 15., .07, 1), (.12, "høj", 11., .085, 1),
+              (.8, "høj", 1.09, .89, 1), (.9, "høj", 1.5, .6, 1), (.65, "høj", None, None, 2), (.5, "høj", None, None, 1), (.62, "høj", 1.9, None, 2),
+              (.62, "høj", 1.3, None, 1), (.55, "høj", 1.95, .5, 1), (.57, "høj", 2., .49, 3), (.55, "høj", 2., .49, 2)]
+
+
+def test_units():
+    for p, conf, odds, fair, want in UNIT_CASES:
+        got = service.units(p, conf, odds, fair)
+        assert 1 <= got <= 5 and got == want, (p, conf, odds, fair, got)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="kræver node")
+def test_units_same_in_browser():
+    code = (Path(__file__).parent.parent / "static" / "app.js").read_text("utf-8")
+    fn = code[code.index("const units = "):code.index("const stake = ")]
+    grid = [(p / 50, c, o, f and f / 50) for p in range(1, 50, 3) for c in ("lav", "middel", "høj") for o in (None, 1.05, 1.69, 2.04, 5., 15.) for f in (None, 5, 20, 29, 40)]
+    run = subprocess.run(["node", "-e", fn + f"console.log(JSON.stringify({json.dumps(grid)}.map(x => units(...x).n)))"], capture_output=True, text=True, check=True)
+    assert json.loads(run.stdout) == [service.units(*g) for g in grid]
+
+
+def test_unit_log_is_settled_without_storing_odds(client):
+    with db.connect() as con:
+        assert "odds" not in {r["name"] for r in con.execute("PRAGMA table_info(unit_log)")}
+        m = con.execute("SELECT * FROM matches WHERE home_goals IS NOT NULL AND home_goals<>away_goals LIMIT 1").fetchone()
+        con.execute("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need) VALUES(?,'hold',?,NULL,?,3,.6,.55)",
+                    (m["id"], ("goals" if m["sport"] == "fodbold" else "points") + ":vinder", "home" if m["home_goals"] > m["away_goals"] else "away"))
+        service.settle(con)
+        got = [r for r in service.unit_record(con) if r["units"] == 3][0]
+        assert got["settled"] == 1 and got["hit_rate"] == 1
+        con.execute("DELETE FROM unit_log")

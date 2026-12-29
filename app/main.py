@@ -28,7 +28,7 @@ def update_sources():
             service.settle(con)
         if changed:
             with db.connect() as con:
-                print(f"[vurderinger] {service.snapshot(con)} gemt automatisk, {service.rank(con)} udfald i toplisten")
+                print(f"[vurderinger] {service.snapshot(con)} gemt automatisk, {service.rank(con)} udfald i toplisten, {service.log_units(con)} units gemt")
 
 
 async def scheduler():

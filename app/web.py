@@ -18,7 +18,7 @@ SAME = ("created_at", "match_id", "subject", "market", "selection")
 
 def backtests(con):
     return dict(reports=[dict(id=r["id"], created_at=r["created_at"], **json.loads(r["report"]))
-                         for r in con.execute("SELECT * FROM backtests ORDER BY rowid")], live=service.track_record(con))
+                         for r in con.execute("SELECT * FROM backtests ORDER BY rowid")], live=service.track_record(con), units=service.unit_record(con))
 
 
 def toggle_favorite(con, kind, key, label):

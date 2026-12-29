@@ -70,7 +70,7 @@ def refresh():
     if changed and (not last or datetime.now(timezone.utc) - datetime.fromisoformat(last) > timedelta(hours=20)):
         backtest.run()
     with db.connect() as con:
-        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con) if changed else 0} gemt for de næste 7 dage, {service.rank(con)} udfald i toplisten")
+        print(f"{service.settle(con)} vurderinger afgjort, {service.snapshot(con) if changed else 0} gemt for de næste 7 dage, {service.rank(con)} udfald i toplisten, {service.log_units(con)} units gemt")
         if not con.execute("SELECT COUNT(*) FROM backtests").fetchone()[0]:
             raise SystemExit("[web] ingen test af modellen; siden offentliggøres ikke")
 

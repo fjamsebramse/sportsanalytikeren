@@ -608,6 +608,11 @@ def settle(con):
         if res:
             con.execute("UPDATE predictions SET status=?, actual=?, settled_at=? WHERE id=?", (*res, db.now(), r["id"]))
             n += 1
+    for r in con.execute("SELECT u.rowid AS id, u.* FROM unit_log u JOIN matches m ON m.id=u.match_id WHERE u.status='afventer' "
+                         "AND m.home_goals IS NOT NULL").fetchall():
+        res = outcome(con, r, get_match(con, r["match_id"]))
+        if res:
+            con.execute("UPDATE unit_log SET status=? WHERE rowid=?", (res[0], r["id"]))
     return n
 
 
@@ -752,6 +757,47 @@ def outcomes(con):
     rows = [r for r in con.execute("SELECT * FROM outcomes ORDER BY p DESC, text, match_id, line") if r["match_id"] in ms]
     return dict(day=rows[0]["day"] if rows else None, days=RANK_DAYS, matches={r["match_id"]: ms[r["match_id"]] for r in rows},
                 items=[[r[k] for k in ("match_id", "subject", "market", "line", "selection", "text", "p", "lo", "hi", "confidence", "odds", "fair")] for r in rows])
+
+
+def units(p, confidence, odds, fair):
+    """1-5 units efter en halv Kelly-indsats, hvor 1 unit er 1 % af spillebeløbet. Samme regler som units() i app.js.
+    Chancen er midt mellem modellens og bookmakerens, fordi bookmakeren har ramt bedst i test."""
+    if odds and fair and (abs(p - fair) > .15 or p > 1.5 * fair) or confidence == "lav":
+        return 1
+    if not odds or not fair:
+        return 2 if p >= .6 and (not odds or p * odds > 1) else 1
+    k = 50 * ((p + fair) / 2 * odds - 1) / (odds - 1)
+    return max(1, min(5 if confidence == "høj" else 4, math.floor(k + .5)))
+
+
+def log_units(con):
+    """Gem units før kampstart, så de kan holdes op mod facit. Odds gemmes ikke, kun den nødvendige træfsikkerhed i trin på 5 pp."""
+    books, seen = {}, prices(con)
+    if not seen["updated"] or datetime.now(timezone.utc) - datetime.fromisoformat(seen["updated"]) > timedelta(1):
+        return 0
+    for *key, _, odds, fair in seen["items"]:
+        if fair:
+            books.setdefault(tuple(key), []).append((odds, fair))
+    ms = {m["id"]: m for m in upcoming(con)}
+    rows = []
+    for r in con.execute("SELECT * FROM outcomes"):
+        m, key = ms.get(r["match_id"]), tuple(r[k] for k in ("match_id", "subject", "market", "line", "selection"))
+        # Uden kendt starttid gemmes kun kampe fra i morgen, så intet gemmes efter kampstart.
+        if key not in books or not m or (m["kickoff_utc"][:16] <= db.now()[:16] if m["kickoff_utc"] else m["date"] <= today()):
+            continue
+        odds, fair = max(o for o, _ in books[key]), sum(f for _, f in books[key]) / len(books[key])
+        rows.append((*key, units(r["p"], r["confidence"], odds, fair), round(r["p"], 3), max(.05, round(20 / odds) / 20)))
+    con.executemany("DELETE FROM unit_log WHERE status='afventer' AND match_id=?", {(r[0],) for r in rows})
+    con.executemany("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need) VALUES(?,?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def unit_record(con):
+    """Har 5 units klaret sig bedre end 1? Træfsikkerhed mod den, der skal til for at gå i nul."""
+    return [dict(r) for r in con.execute(
+        "SELECT units, COUNT(*) saved, SUM(status IN ('ramt','ikke ramt')) settled, AVG(CASE WHEN status='ramt' THEN 1.0 WHEN status='ikke ramt' THEN 0.0 END) hit_rate, "
+        "AVG(CASE WHEN status IN ('ramt','ikke ramt') THEN p END) mean_p, AVG(CASE WHEN status IN ('ramt','ikke ramt') THEN need END) need "
+        "FROM unit_log GROUP BY units ORDER BY units DESC")]
 
 
 def track_record(con):
