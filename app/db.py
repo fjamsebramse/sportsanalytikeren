@@ -1,0 +1,100 @@
+"""SQLite-lager. Alle tidspunkter er UTC i ISO-format."""
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path(os.environ.get("SPORT_DB", Path(__file__).parent.parent / "data" / "sport3.db"))
+
+STATS = ("attempts", "passing_yards", "passing_tds", "carries", "rushing_yards", "targets", "receptions",
+         "receiving_yards", "tds")
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS sources(
+  id TEXT PRIMARY KEY, name TEXT, url TEXT, terms TEXT, description TEXT,
+  last_checked TEXT, last_updated TEXT, status TEXT, etags TEXT DEFAULT '{{}}');
+CREATE TABLE IF NOT EXISTS matches(
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, sport TEXT NOT NULL, league TEXT NOT NULL,
+  season TEXT NOT NULL, date TEXT NOT NULL, kickoff_utc TEXT, round INTEGER,
+  home TEXT NOT NULL, away TEXT NOT NULL, home_goals INTEGER, away_goals INTEGER, extra TEXT NOT NULL DEFAULT '{{}}');
+CREATE INDEX IF NOT EXISTS ix_matches ON matches(league, season, date);
+CREATE TABLE IF NOT EXISTS player_games(
+  match_id TEXT NOT NULL, season TEXT NOT NULL, date TEXT NOT NULL, player_id TEXT NOT NULL, team TEXT NOT NULL,
+  opponent TEXT NOT NULL, pos TEXT NOT NULL, snap REAL, {", ".join(f"{s} REAL NOT NULL DEFAULT 0" for s in STATS)},
+  PRIMARY KEY(match_id, player_id));
+CREATE INDEX IF NOT EXISTS ix_pg ON player_games(player_id);
+CREATE TABLE IF NOT EXISTS players(
+  player_id TEXT PRIMARY KEY, name TEXT NOT NULL, pos TEXT NOT NULL, team TEXT, status TEXT, week INTEGER);
+CREATE TABLE IF NOT EXISTS injuries(
+  player_id TEXT, season TEXT, week INTEGER, injury TEXT, status TEXT, practice TEXT,
+  PRIMARY KEY(player_id, season, week));
+CREATE TABLE IF NOT EXISTS scorers(
+  match_id TEXT NOT NULL, team TEXT NOT NULL, name TEXT NOT NULL, goals INTEGER NOT NULL, own INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(match_id, team, name));
+CREATE TABLE IF NOT EXISTS races(
+  id TEXT PRIMARY KEY, item TEXT, page TEXT NOT NULL, series TEXT NOT NULL, kind TEXT NOT NULL, end_date TEXT NOT NULL, revision INTEGER);
+CREATE TABLE IF NOT EXISTS race_riders(
+  race_id TEXT NOT NULL, rider_id TEXT NOT NULL, bib INTEGER, rank INTEGER, PRIMARY KEY(race_id, rider_id));
+CREATE INDEX IF NOT EXISTS ix_rr ON race_riders(rider_id);
+CREATE TABLE IF NOT EXISTS riders(rider_id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS predictions(
+  id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, kind TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL,
+  label TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, p REAL NOT NULL, lo REAL, hi REAL,
+  sample INTEGER, confidence TEXT, odds REAL, fair REAL, detail TEXT,
+  actual TEXT, status TEXT NOT NULL DEFAULT 'afventer', settled_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_auto ON predictions(match_id, subject, market) WHERE kind='auto';
+CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
+CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@contextmanager
+def connect():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield con
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def init():
+    with connect() as con:
+        con.executescript(SCHEMA)
+
+
+UPSERT_MATCH = """INSERT INTO matches(id,source,sport,league,season,date,kickoff_utc,round,home,away,home_goals,
+away_goals,extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET date=excluded.date,
+kickoff_utc=excluded.kickoff_utc,round=excluded.round,home_goals=COALESCE(excluded.home_goals,home_goals),
+away_goals=COALESCE(excluded.away_goals,away_goals),extra=excluded.extra,source=excluded.source
+WHERE excluded.source<>'openfootball' OR (matches.source='openfootball' AND
+(matches.home_goals IS NULL OR excluded.home_goals IS NOT NULL))"""  # en forældet kilde overskriver ikke en nyere
+# Overskriver også med "intet resultat": bruges, når to sider er uenige.
+UPSERT_FULL = """INSERT INTO matches(id,source,sport,league,season,date,kickoff_utc,round,home,away,home_goals,
+away_goals,extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET date=excluded.date,
+kickoff_utc=excluded.kickoff_utc,round=excluded.round,home=excluded.home,away=excluded.away,
+home_goals=excluded.home_goals,away_goals=excluded.away_goals,extra=excluded.extra"""
+
+
+def save_scorers(con, match_id, team, goals, own):
+    """goals: {navn: mål}, tomt navn = selvmål. own: holdets egen side, som går forud for modstanderens."""
+    if con.execute("SELECT 1 FROM scorers WHERE match_id=? AND team=? AND own>?", (match_id, team, own)).fetchone():
+        return
+    con.execute("DELETE FROM scorers WHERE match_id=? AND team=?", (match_id, team))
+    con.executemany("INSERT INTO scorers VALUES(?,?,?,?,?)", [(match_id, team, n, v, own) for n, v in goals.items()])
+
+
+def fingerprint(con, league, season):
+    return [tuple(r) for r in con.execute("SELECT id,date,kickoff_utc,home_goals,away_goals FROM matches WHERE league=? AND "
+                                          "season=? ORDER BY id", (league, season))]

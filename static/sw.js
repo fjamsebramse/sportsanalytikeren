@@ -1,0 +1,27 @@
+/* Gemmer appen på telefonen, så den åbner hurtigt og også uden net. Nyt hentes først, når der er forbindelse. */
+const RUNTIME = "__RUNTIME__", FIXED = "motor-" + RUNTIME, LIVE = "side";
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", e => e.waitUntil((async () => {
+  for (const k of await caches.keys()) if (k.startsWith("motor-") && k !== FIXED) await caches.delete(k);
+  await clients.claim();
+})()));
+self.addEventListener("fetch", e => {
+  const u = new URL(e.request.url);
+  if (e.request.method !== "GET" || u.origin !== location.origin || !u.href.startsWith(registration.scope)) return;
+  e.respondWith(u.pathname.includes(`/${RUNTIME}/`) ? fixed(e.request) : live(e.request, e));
+});
+async function fixed(req) {
+  const c = await caches.open(FIXED), hit = await c.match(req);
+  if (hit) return hit;
+  const r = await fetch(req);
+  if (r.ok) await c.put(req, r.clone());
+  return r;
+}
+async function live(req, e) {
+  const c = await caches.open(LIVE), hit = await c.match(req, {ignoreSearch: true});
+  const net = fetch(req, {cache: "no-cache"}).then(r => { if (r.ok) e.waitUntil(c.put(req, r.clone())); return r; });
+  if (!hit) return net;
+  net.catch(() => {});
+  const slow = new Promise(r => setTimeout(r, 6000, hit.clone()));  // dårlig forbindelse: brug den gemte
+  return Promise.race([net.catch(() => hit), slow]).then(r => r.ok ? r : hit);
+}

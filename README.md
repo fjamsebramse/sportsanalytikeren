@@ -1,1 +1,102 @@
-# sportsanalytikeren
+# Sportsanalytikeren
+
+Estimerer sandsynligheder i **kommende** kampe ud fra den aktuelle sæson. Kun gratis kilder, ingen API-nøgler.
+
+**Tallene er estimater, ikke garantier. Spil er 18+.**
+
+## Kør den
+
+Kræver Python 3.11 eller nyere. Åbn en terminal i denne mappe.
+
+    python3 -m venv .venv
+    .venv/bin/pip install -r requirements.txt
+    .venv/bin/python -m app.cli setup
+    .venv/bin/python -m app.cli serve
+
+På Windows: brug `py` i stedet for `python3` og `.venv\Scripts\` i stedet for `.venv/bin/`.
+Åbn derefter http://127.0.0.1:8000. Appen kan kun nås fra din egen computer og har ikke login.
+
+| Kommando | Virkning |
+|---|---|
+| `python -m app.cli update` | Hent nyt fra de automatiske kilder |
+| `python -m app.cli backtest` | Vælg indstillinger og test modellerne igen |
+| `python -m pytest` | Automatiske test (opdigtede, mærkede testdata; aldrig din database) |
+
+Første `setup` tager typisk 10-20 minutter, fordi Wikipedia beder om pauser. Derefter hentes kun ændrede sider.
+Mens serveren kører, tjekkes kilderne automatisk: dagligt og hver 3. time omkring kampdage. Du skal aldrig hente
+eller uploade data selv.
+
+## Telefonversionen (GitHub Pages)
+
+`.github/workflows/opdater.yml` kører hver 3. time på GitHub: henter nye data, afprøver modellerne og offentliggør appen.
+Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/worker.js`). Liste, favoritter og odds bliver i browseren.
+
+1. Vælg *Settings → Pages → Source: GitHub Actions* i repositoriet.
+2. Vælg *Actions → Opdater appen → Run workflow*. Første gang tager typisk 15-25 minutter.
+3. Åbn adressen under *Settings → Pages* på telefonen, og læg den på hjemmeskærmen.
+
+GitHub stopper tidsplaner i offentlige repositorier efter 60 dage uden ændringer i koden. Appen advarer, når data er over
+30 timer gamle. Vælg da *Actions → Opdater appen → Enable workflow*.
+
+Byg den lokalt med `python -m app.cli publish site`. Den offentliggjorte database (`data/sport.db.gz`) er en samling af
+kilderne nedenfor, og hver del har fortsat sin egen licens.
+
+## Hvad er dækket
+
+| Sport | Markeder | Kilder |
+|---|---|---|
+| NFL | Spillere: passing, rushing, receiving yards, attempts, targets, receptions, touchdowns. Hold: vinder, handicap, point | nflverse |
+| NBA | Hold: vinder, handicap, point | Wikipedia |
+| Premier League, Bundesliga | Sejr/uafgjort/nederlag, mål, handicap, målscorere | OpenLigaDB, openfootball, Wikipedia (Premier Leagues målscorere) |
+| LaLiga, Serie A | Samme | Wikipedia (resultater), openfootball (program) |
+| Superliga, A-League | Samme | Wikipedia |
+| Cykling, WorldTour | Vinder, top 3, top 10 i endagsløb og samlet klassement | Wikidata (startlister, placeringer), Wikipedia (kalender) |
+
+Ikke dækket, fordi ingen åben kilde klart må bruges: spillerstatistik i NBA, skud på mål, hjørnespark, opstillinger,
+kort og skader uden for NFL. Cykling dækker ikke etaper og løb uden for WorldTour.
+
+## Kilder og vilkår
+
+Alle kilder er gratis, uden nøgle, og må hentes automatisk.
+
+- **nflverse** (CC-BY-4.0): kildeangivelse kræves. Licensen er nflverse's egen; dele af data stammer oprindeligt fra
+  NFL og Pro Football Reference, som har egne vilkår.
+- **OpenLigaDB** (ODbL 1.0): kildeangivelse. Del du en ændret database, skal den have samme licens.
+- **Wikipedia** (CC BY-SA 4.0): kildeangivelse og samme licens ved deling. Skrevet af frivillige.
+- **Wikidata** (CC0): frit at bruge. Skrevet af frivillige, og de fleste startlister har ingen kildehenvisning.
+- **openfootball** (public domain).
+
+Wikimedia vil gerne kunne kontakte dem, der bruger deres API. Vil du oplyse en adresse, så sæt miljøvariablen
+`SPORT_CONTACT`. Appen sender ellers ingen oplysninger om dig.
+
+Sådan sikres kvaliteten: NBA- og A-League-kampe læses fra begge holds sider, og et resultat bruges kun, hvis de er
+enige. I Superligaen har kun nogle klubber en side med datoer, så en del resultater vises uden dato, og kommende
+kampe uden dato vises ikke.
+
+En ny kilde er et modul med en klasse, der arver `Source` (`app/sources/base.py`), plus én linje i
+`app/sources/__init__.py`.
+
+## Modellerne
+
+Kun kampe i den aktuelle sæson indgår i estimatet (undtagen i cykling, se nedenfor). Forrige sæson vises som sammenligning og bruges til
+at vælge modellernes generelle indstillinger.
+
+- **NFL-spillere** (`app/players.py`): volumen x effektivitet x modstander x forventet kampforløb, med de
+  nyeste kampe vægtet højest. Negativ binomialfordeling.
+- **Hold** (`app/teams.py`): angrebs- og forsvarsstyrke justeret for modstandere. Poisson i fodbold,
+  normalfordeling i NFL og NBA.
+- **Målscorere** (`app/scorers.py`): spillerens andel af holdets mål gange holdets forventede mål. Kilderne har ingen
+  opstillinger, så chancen gælder uanset, om spilleren er med. En vurdering kræver, at mindst 80 % af holdets mål har
+  kendt målscorer. I testen blev de allerstørste topscorere vurderet lidt for lavt.
+- **Cykling** (`app/cycling.py`): styrke ud fra placeringer i alle løb, samme slags løb, samme løb før og seneste måned.
+  Plackett-Luce-rangering med en risiko for at udgå. Løb fra de seneste 400 dage tæller med, de nyeste mest, fordi
+  sæsonen er for kort alene. Løbet vurderes først, når mindst 85 % af det ventede felt står på startlisten. Rutens profil,
+  holdtaktik og skader indgår ikke.
+- **Interval**: 80 %, fundet ved gentagne gange at vægte sæsonens kampe tilfældigt.
+
+Afprøvet og fravalgt, fordi det ikke gav en sikker forbedring: vejr, quarterback-justering og EPA i NFL (testet på 2018-2026)
+og hviledage i NBA. Skifter et NFL-hold quarterback, advarer appen i stedet.
+
+Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ikke. En skadet medspillers
+ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
+deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.

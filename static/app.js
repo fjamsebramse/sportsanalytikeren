@@ -1,0 +1,446 @@
+const $ = (s, r = document) => r.querySelector(s);
+const app = $("#app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const NA = '<span class="muted">ikke tilgængelig</span>';
+const num = (x, d = 0) => x == null ? NA : x.toLocaleString("da-DK", {minimumFractionDigits: d, maximumFractionDigits: d});
+const pct = (x, d = 0) => x == null ? NA : num(x * 100, d) + " %";
+const signed = (x, unit, d = 1) => x == null ? "–" : (+(x * 100).toFixed(d) === 0 ? "" : x > 0 ? "+" : x < 0 ? "−" : "") + num(Math.abs(x * 100), d) + " " + unit;
+const day = (s, o = {day: "numeric", month: "short", year: "numeric"}) => new Date(s + "T12:00").toLocaleDateString("da-DK", o);
+const stamp = s => s ? new Date(s).toLocaleString("da-DK", {dateStyle: "medium", timeStyle: "short"}) : "aldrig";
+const url = (page, id) => `#/${page}/${encodeURIComponent(id)}`;
+const link = (page, id, text) => `<a href="${esc(url(page, id))}">${esc(text)}</a>`;
+
+/* Webudgaven regner i browseren (worker.js). Den lokale udgave spørger serveren. */
+const WEB = document.documentElement.dataset.web;
+const engine = {ready: false, waiting: new Map(), n: 0};
+if (WEB) {
+  engine.start = fetch("data/start.json", {cache: "no-cache"}).then(r => r.json()).catch(() => null);
+  engine.boot = (async () => {
+    if ("serviceWorker" in navigator) {
+      // Vent kort på service workeren, så filerne gemmes allerede første gang.
+      const taken = navigator.serviceWorker.controller ? 0 : new Promise(r => navigator.serviceWorker.addEventListener("controllerchange", r, {once: true}));
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+      await Promise.race([taken, new Promise(r => setTimeout(r, 3000))]);
+    }
+    navigator.storage?.persist?.().catch(() => {});
+    const w = engine.worker = new Worker("static/worker.js", {type: "module"});
+    await new Promise((done, stop) => {
+      w.onerror = () => stop(new Error("Beregningerne kunne ikke startes. Opdatér telefonens system eller browser, og prøv igen"));
+      w.onmessage = ({data: d}) => {
+        if (d.mine) try { localStorage.setItem("mine", d.mine); } catch { alert("Telefonen kunne ikke gemme din liste. Frigør plads, og prøv igen."); }
+        if (d.ready) { engine.ready = true; done(); }
+        if (d.failed) stop(new Error(navigator.onLine ? `Beregningerne kunne ikke startes: ${d.failed}` : "Der er ingen forbindelse. Åbn appen med internet første gang"));
+        const p = engine.waiting.get(d.id);
+        if (p) { engine.waiting.delete(d.id); d.ok ? p.done(d.data) : p.stop(new Error(d.data)); }
+      };
+      w.postMessage({init: {runtime: WEB, numpy: document.documentElement.dataset.numpy, mine: localStorage.getItem("mine")}});
+    });
+  })();
+  engine.boot.catch(() => {});
+  let seen = Date.now();
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !engine.ready || Date.now() - seen < 30 * 60e3) return;
+    seen = Date.now();
+    if (await engine.ask({refresh: true}) && ["", "#/", "#/kilder", "#/min-liste"].includes(location.hash)) route();
+  });
+}
+engine.ask = m => new Promise((done, stop) => { const id = ++engine.n; engine.waiting.set(id, {done, stop}); engine.worker.postMessage({id, ...m}); });
+async function compute(path, body, method) {
+  if (!engine.ready) {
+    const s = !body && !method && await engine.start;
+    if (s && path in s.answers && Date.now() - new Date(s.built) < 12 * 36e5) return s.answers[path];
+    await engine.boot;
+  }
+  return JSON.parse(await engine.ask({path, method: method || (body ? "POST" : "GET"), body: body ? JSON.stringify(body) : null}));
+}
+/* Svar til en side, brugeren har forladt, kasseres. Ellers kunne den gamle side overskrive den nye. */
+let turn = 0;
+const stay = async p => { const mine = turn, v = await p.then(d => () => d, e => () => { throw e; }); return mine === turn ? v() : new Promise(() => {}); };
+const api = (...a) => stay(WEB ? compute(...a) : request(...a));
+async function request(path, body, method) {
+  const r = await fetch("api/" + path, body || method ? {method: method || "POST", headers: {"Content-Type": "application/json"}, body: body && JSON.stringify(body)} : {});
+  const d = await r.json();
+  if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Kontrollér de indtastede værdier");
+  return d;
+}
+const table = (heads, rows, left = 1) => `<div class="scroll"><table><thead><tr>${heads.map((h, i) => `<th${i < left ? ' class="l"' : ""}>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td${i < left ? ' class="l"' : ""}>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+
+const LEAGUES = {fodbold: ["Superliga", "Premier League", "LaLiga", "Serie A", "Bundesliga", "A-League"], nba: ["NBA"], nfl: ["NFL"], cykling: ["WorldTour"]};
+const versus = m => m.away ? `${m.home} – ${m.away}` : m.home;
+const chance = p => pct(p, p < .1 ? 1 : 0);
+const teamLink = (league, name) => link("hold", `${league}|${name}`, name);
+const kick = m => m.kickoff_utc ? new Date(m.kickoff_utc).toLocaleTimeString("da-DK", {hour: "2-digit", minute: "2-digit"}) : "";
+const localDay = m => m.kickoff_utc ? new Date(m.kickoff_utc).toLocaleDateString("sv-SE") : m.date;
+const dec = s => { s = String(s).trim().replace(",", "."); return s === "" ? null : Number(s); };
+async function sourceLine(...ids) {
+  const s = (await api("status")).sources.filter(s => ids.includes(s.id));
+  return `<p class="muted small">Kilde: ${s.map(s => `<a href="${esc(s.url)}" rel="noreferrer">${esc(s.name)}</a>, hentet ${stamp(s.last_updated)}, tjekket ${stamp(s.last_checked)}`).join(". ")}.</p>`;
+}
+
+/* ---------- Forside ---------- */
+const front = {sport: "", league: "", from: "", to: ""};
+async function home() {
+  app.innerHTML = `<h1>Kommende kampe og løb</h1><p class="sub">Vurderinger bygger på den aktuelle sæson, i cykling også på det seneste år. Tider er i din tidszone.</p>
+  <div class="fields">
+    <label>Sport<select id="sport"><option value="">Alle</option><option value="nfl">NFL</option><option value="fodbold">Fodbold</option><option value="nba">NBA</option><option value="cykling">Cykling</option></select></label>
+    <label>Liga<select id="league"></select></label>
+    <label>Fra dato<input type="date" id="from"></label><label>Til dato<input type="date" id="to"></label>
+  </div><div id="out"></div>`;
+  const leagues = () => { const l = front.sport ? LEAGUES[front.sport] : Object.values(LEAGUES).flat(); if (!l.includes(front.league)) front.league = ""; $("#league").innerHTML = `<option value="">Alle</option>${l.map(x => `<option>${x}</option>`).join("")}`; $("#league").value = front.league; };
+  const draw = async () => {
+    const q = new URLSearchParams(Object.entries({sport: front.sport, league: front.league, date_from: front.from, date_to: front.to}).filter(([, v]) => v));
+    const [ms, st] = await Promise.all([api("matches?" + q), api("status")]);
+    if (!$("#out")) return; // brugeren er gået videre til en anden side
+    const groups = {};
+    for (const m of ms) (groups[localDay(m)] ||= []).push(m);
+    const stale = st.coverage.filter(c => c.stale && ms.some(m => m.league === c.league)).map(c => c.league);
+    const last = Math.max(...st.sources.map(s => +new Date(s.last_checked || 0)));
+    const old = WEB && Date.now() - last > 30 * 36e5 ? `<div class="note"><p><strong>Data er ikke opdateret siden ${stamp(last)}.</strong> Den automatiske opdatering på GitHub kan være stoppet, eller telefonen er offline.</p></div>` : "";
+    const html = old + (stale.length ? `<div class="note"><p><strong>Nye resultater mangler for ${stale.join(", ")}.</strong> Kilden er bagud, så kampene kan ikke vurderes endnu. Appen prøver igen automatisk. <a href="#/kilder">Se dækning</a></p></div>` : "")
+      + `<section>${Object.entries(groups).map(([d, l]) => `<h2 class="day">${day(d, {weekday: "long", day: "numeric", month: "long", year: "numeric"})}</h2>${l.map(fixture).join("")}`).join("") || "Ingen kampe i perioden. Prøv andre datoer."}${ms.length === 150 ? '<p class="muted small">Viser de første 150 kampe. Vælg liga eller datoer for at se andre.</p>' : ""}</section>`
+      + await sourceLine(...new Set(st.coverage.filter(c => ms.some(m => m.league === c.league)).flatMap(c => c.sources)));
+    if ($("#out")) $("#out").innerHTML = html;
+  };
+  leagues();
+  for (const [id, key] of [["sport", "sport"], ["league", "league"], ["from", "from"], ["to", "to"]]) {
+    $("#" + id).value = front[key];
+    $("#" + id).onchange = e => { front[key] = e.target.value; if (key === "sport") leagues(); draw().catch(fail); };
+  }
+  await draw();
+}
+const fixture = m => `<a class="fix" href="${esc(url("kamp", m.id))}"><span class="k">${kick(m)}</span><span class="t">${esc(versus(m))}</span><span class="r">${esc(m.league)}${m.round ? `, ${m.sport === "nfl" ? "uge" : "runde"} ${m.round}` : ""}</span></a>`;
+
+/* ---------- Kamp ---------- */
+const wdl = s => s.n ? `${s.v}-${s.u}-${s.t} <span class="muted">(${s.gf}:${s.ga})</span>` : NA;
+const per = (s, k) => k === "g" ? (s.n ? `${num(s.gf / s.n, 1)} : ${num(s.ga / s.n, 1)}` : NA) : NA;
+function formTable(fs, sport) {
+  const goals = sport === "fodbold" ? "Mål" : "Point", f = fs[0];
+  const rows = [["Seneste 5", ...fs.map(x => wdl(x.last5))], ["Seneste 10", ...fs.map(x => wdl(x.last10))], [`Sæson ${f.season}`, ...fs.map(x => wdl(x.current))], ["Hjemme", ...fs.map(x => wdl(x.home))], ["Ude", ...fs.map(x => wdl(x.away))],
+    [`${goals} pr. kamp i sæsonen (for : imod)`, ...fs.map(x => per(x.current, "g"))],
+    [`Til sammenligning: sæson ${f.previous}`, ...fs.map(x => wdl(x.last_season))]];
+  return table(["Sejre-uafgjorte-nederlag (score)", ...fs.map(x => esc(x.team))], rows);
+}
+const place = r => r ? `nr. ${r}` : "uden placering";
+async function race(d, preselect) {
+  const m = d.match, src = await sourceLine(...d.sources), rider = r => link("spiller", r.id, r.name), when = m.date === d.end ? day(m.date) : `${day(m.date, {day: "numeric", month: "short"})} til ${day(d.end)}`;
+  app.innerHTML = `<h1>${esc(m.home)}</h1><p class="sub">WorldTour ${esc(m.season)}. ${d.race_kind}. ${when}.</p>
+  ${d.result.length ? `<section><h2>Resultat</h2>${table(["Nr.", "Rytter"], d.result.map(r => [r.rank, rider(r)]), 2)}</section>` : d.riders.length ? `<section id="calc"></section>
+  <section><h2>Startliste med chancer</h2><p class="muted small">${d.field} ryttere. Vælg en procent for at vurdere markedet. Modellen kender ikke rutens profil, så vurdér selv, om løbet passer til rytteren.</p><div id="rows"></div></section>`
+    : `<section><h2>Vurderinger er ikke tilgængelige</h2><p class="info">${esc(d.reason || "Løbet er begyndt, eller resultatet er ikke kommet endnu")}.</p></section>`}
+  <section><h2>Tidligere udgaver</h2>${d.previous.length ? table(["Nr.", ...d.previous.map(p => link("kamp", p.id, p.season))], [...Array(10)].map((_, i) => [i + 1, ...d.previous.map(p => { const r = p.top.find(r => r.rank === i + 1); return r ? rider(r) : "–"; })]), 9) : `<p>Ingen tidligere udgaver i databasen.</p>`}</section>${src}`;
+  if (!$("#calc")) return;
+  const el = $("#calc"), byName = [...d.riders].sort((a, b) => a.name.localeCompare(b.name, "da"));
+  el.innerHTML = `<h2>Vurdér et marked</h2><form><div class="fields"><label>Rytter<select id="subject">${byName.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select></label>
+    <label>Marked<select id="market">${Object.entries(d.markets).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+    <label>Odds<input id="odds1" inputmode="decimal" size="8" placeholder="valgfri"></label></div></form><div id="res" aria-live="polite"></div>`;
+  let seq = 0;
+  const run = async () => {
+    const mine = ++seq, o = dec($("#odds1").value), b = {match_id: m.id, subject: $("#subject").value, market: $("#market").value, odds: o ? [o, null] : null};
+    let html;
+    try {
+      if (Number.isNaN(o)) throw new Error("Skriv tal, fx 6,5");
+      const e = await api("estimate", b);
+      html = e.unavailable ? `<p class="info">Vurdering ikke tilgængelig. ${esc(e.unavailable)}.</p>` : result(e);
+    } catch (err) { html = `<p class="note">${esc(err.message)}</p>`; }
+    if (mine !== seq || !$("#res")) return;
+    $("#res").innerHTML = html;
+    bindSave(el, b);
+  };
+  const shown = n => {
+    $("#rows").innerHTML = table(["Rytter", "Vinder", "Top 3", "Top 10", "Løb i databasen"], d.riders.slice(0, n).map(r => [rider(r), ...Object.keys(d.markets).map((k, i) => `<button class="linkbtn" data-p="${esc(r.id)}" data-m="${k}" aria-label="Vurdér ${esc(r.name)}, ${esc(d.markets[k])}">${chance(r.p[i])}</button>`), r.races]))
+      + (n < d.riders.length ? `<button id="all">Vis alle ${d.riders.length} ryttere</button>` : "");
+    if ($("#all")) $("#all").onclick = () => shown(999);
+    $("#rows").querySelectorAll("[data-m]").forEach(b => b.onclick = () => { $("#subject").value = b.dataset.p; $("#market").value = b.dataset.m; $("#odds1").value = ""; run(); toCalc(); });
+  };
+  el.querySelector("form").onsubmit = e => { e.preventDefault(); run(); };
+  $("#subject").onchange = $("#market").onchange = () => { $("#odds1").value = ""; run(); };
+  $("#odds1").onchange = run;
+  $("#subject").value = d.riders.some(r => r.id === preselect) ? preselect : d.riders[0].id;
+  shown(25); run();
+}
+const toCalc = () => $("#calc").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth"});
+function bindSave(el, b) {
+  el.querySelectorAll("[data-save]").forEach(s => s.onclick = async () => {
+    s.disabled = true;
+    try { const r = await api("list", {...b, selection: s.dataset.save}); if (r.unavailable) throw 0; s.textContent = "Gemt"; }
+    catch { s.disabled = false; s.textContent = "Kunne ikke gemme. Prøv igen"; }
+  });
+}
+async function match(id, preselect) {
+  const d = await api("match?id=" + encodeURIComponent(id));
+  if (d.kind === "cykling") return race(d, preselect);
+  const m = d.match, nfl = m.sport === "nfl", src = await sourceLine(...d.sources);
+  const missing = d.form.filter(f => f.missing);
+  app.innerHTML = `<h1>${teamLink(m.league, m.home)} – ${teamLink(m.league, m.away)}</h1>
+  <p class="sub">${esc(m.league)}${m.round ? `, ${nfl ? "uge" : "runde"} ${m.round}` : ""}. ${[day(localDay(m)), kick(m)].filter(Boolean).join(" kl. ")}.${d.info.stadium ? ` ${esc(d.info.stadium)}.` : ""}</p>
+  ${!d.open ? `<section><h2>Resultat</h2><p>${m.home_goals != null ? `${esc(m.home)} ${m.home_goals}-${m.away_goals} ${esc(m.away)}` : NA}</p></section>` : d.team_markets.length ? `<section id="calc"></section>` : `<section><h2>Vurderinger er ikke tilgængelige</h2>${d.reasons.slice(0, 1).map(r => `<p class="info">${esc(r)}.</p>`).join("")}${nfl ? "" : '<p><a href="#/kilder">Se, hvad kilderne dækker</a></p>'}</section>`}
+  ${d.open && m.sport === "fodbold" ? scorerSection(d) : ""}
+  ${nfl && d.players.length ? `<section><h2>Spillere: forventede tal i denne kamp</h2><p class="muted small">Vælg et tal for at vurdere markedet. Spillerne er dem med en rolle i sæsonen, ikke en bekræftet opstilling.${d.injury_report ? "" : " Skadesrapporten for denne uge er ikke offentliggjort hos kilden endnu."}</p>${[m.home, m.away].map(t => playerTable(d, t)).join("")}</section>` : ""}
+  <section><h2>Form</h2>${formTable(d.form, m.sport)}
+  <dl class="kv"><dt>Hviledage</dt><dd>${d.form.map(f => `${esc(f.team)} ${num(f.rest_days)}`).join(", ")}</dd><dt>Rejseafstand og vejr</dt><dd>${NA}</dd>${nfl ? "" : `<dt>Skader, karantæner, opstilling</dt><dd>${NA}</dd>`}</dl>
+  ${missing.length ? `<p class="note small">Kilden mangler resultater for ${missing.map(f => `${f.missing} af ${esc(f.team)}s kampe`).join(" og ")}. Formen er derfor ikke opdateret.</p>` : ""}</section>
+  ${d.form.some(f => f.undated) ? `<p class="info small">Nogle resultater har ingen kendt dato i kilden. Derfor kan de seneste kampe og hviledage ikke vises.</p>` : ""}
+  <section><h2>Indbyrdes opgør i databasen</h2>${d.h2h.length ? table(["Dato", "Kamp", "Resultat"], d.h2h.map(h => [day(h.date), `${esc(h.home)} – ${esc(h.away)}`, `${h.home_goals}-${h.away_goals}`]), 2) : `<p>Ingen kampe mellem holdene i databasen.</p>`}</section>${src}`;
+  if (!$("#calc")) return;
+  const pick = calculator($("#calc"), d, preselect);
+  app.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { pick(b.dataset.p, b.dataset.m); toCalc(); });
+}
+function scorerSection(d) {
+  const m = d.match, r = d.player_reasons || [];
+  if (!d.team_markets.length || (!d.players.length && !r.length)) return "";
+  return `<section><h2>Målscorere: chance for mindst ét mål</h2><p class="muted small">Spillere, der har scoret i ligaen i denne sæson. Kilden har ingen opstillinger, så tjek selv, om spilleren er med. Vælg en procent for at vurdere markedet.</p>
+  ${[m.home, m.away].map(t => { const ps = d.players.filter(p => p.team === t); return ps.length ? `<h3>${esc(t)}</h3>${table(["Spiller", "Chance", "Mål", "Kampe med mål", "Senest"], ps.slice(0, 12).map(p => [link("spiller", p.player_id, p.name), `<button class="linkbtn" data-p="${esc(p.player_id)}" data-m="maal" aria-label="Vurdér ${esc(p.name)}, antal mål">${pct(p.p)}</button>`, p.goals, `${p.scored} af ${p.games}`, day(p.last, {day: "numeric", month: "short"})]))}` : ""; }).join("")}
+  ${r.map(x => `<p class="info small">${esc(x)}. Holdets målscorere kan ikke vurderes.</p>`).join("")}</section>`;
+}
+const SHORT = {passing_yards: "Pass. yards", passing_tds: "Pass. TD", attempts: "Pass. att.", rushing_yards: "Rush. yards", carries: "Rush. att.", receiving_yards: "Rec. yards", receptions: "Rec.", targets: "Targets", tds: "TD"};
+function playerTable(d, t) {
+  const ps = d.players.filter(p => p.team === t), ok = ps.filter(p => p.available), out = ps.filter(p => !p.available);
+  const keys = Object.keys(SHORT);
+  return `<h3>${esc(t)}</h3>${table(["Spiller", "Snaps", ...keys.map(k => SHORT[k])], ok.map(p => [`${link("spiller", p.player_id, p.name)} <span class="muted">${p.pos}</span>${p.note ? `<br><span class="small">⚠ ${esc(p.note)}</span>` : ""}`, pct(p.snap),
+    ...keys.map(k => p.markets[k] == null ? "–" : `<button class="linkbtn" data-p="${esc(p.player_id)}" data-m="${k}" aria-label="Vurdér ${esc(p.name)}, ${esc(d.player_markets[k])}">${num(p.markets[k], 1)}</button>`)]))}
+  ${out.length ? `<p class="small muted">Ikke til rådighed: ${out.map(p => `${esc(p.name)} (${esc(p.note.toLowerCase())})`).join(", ")}.</p>` : ""}`;
+}
+
+function calculator(el, d, preselect) {
+  const m = d.match, ps = d.players.filter(p => p.available), names = {home: m.home, away: m.away, draw: "Uafgjort", over: "Over", under: "Under"};
+  el.innerHTML = `<h2>Vurdér et marked</h2><form>
+    <div class="fields"><label>Hold eller spiller<select id="subject"><option value="hold">Kampen og holdene</option>${[m.home, m.away].map(t => { const l = ps.filter(p => p.team === t); return l.length ? `<optgroup label="${esc(t)}">${l.map(p => `<option value="${esc(p.player_id)}">${esc(p.name)}${p.pos ? ` (${p.pos})` : ""}</option>`).join("")}</optgroup>` : ""; }).join("")}</select></label>
+    <label>Statistik<select id="market"></select></label><label id="lw">Grænse<input id="line" inputmode="text" size="7"></label>
+    <label id="sw">Snaps i % (valgfri)<input id="snap" type="number" min="1" max="100" placeholder="auto"></label></div>
+    <div class="fields" id="odds"></div></form><div id="res" aria-live="polite"></div>`;
+  const player = () => ps.find(p => p.player_id === $("#subject").value);
+  const tm = () => d.team_markets.find(x => x.key === $("#market").value);
+  let seq = 0;
+  const body = () => ({match_id: m.id, subject: $("#subject").value, market: $("#market").value, line: $("#lw").hidden ? null : dec($("#line").value),
+    snap: player() && dec($("#snap").value) ? dec($("#snap").value) / 100 : null, odds: [...el.querySelectorAll("[data-o]")].map(i => dec(i.value))});
+  const run = async () => {
+    const mine = ++seq, b = body();
+    if (!b.odds.some(Boolean)) b.odds = null;
+    let html;
+    try {
+      if ([b.line, b.snap, ...(b.odds || [])].some(Number.isNaN)) throw new Error("Skriv tal, fx 65,5");
+      const e = await api("estimate", b);
+      html = e.unavailable ? `<p class="info">Vurdering ikke tilgængelig. ${esc(e.unavailable)}.</p>` : result(e);
+    } catch (err) { html = `<p class="note">${esc(err.message)}</p>`; }
+    if (mine !== seq) return;
+    $("#res").innerHTML = html;
+    bindSave(el, b);
+  };
+  const onMarket = () => {
+    const p = player(), k = $("#market").value, t = tm();
+    $("#lw").hidden = !p && t.line == null;
+    $("#sw").hidden = !p || k === "maal";
+    const line = p ? (["tds", "maal"].includes(k) ? .5 : Math.floor(p.markets[k]) + .5) : t.line;
+    $("#line").value = line == null ? "" : String(line).replace(".", ",");
+    const sel = p ? ["over", "under"] : t.selections;
+    $("#odds").innerHTML = sel.map((s, i) => `<label>Odds: ${esc(names[s])}<input data-o inputmode="decimal" size="8" placeholder="valgfri" value="${!p && t.odds ? t.odds[i].toFixed(2).replace(".", ",") : ""}"></label>`).join("") + (!p && t.odds ? `<span class="small muted">Odds og linje er hentet fra kilden. Ret dem til din egen bookmakers.</span>` : "");
+    el.querySelectorAll("[data-o]").forEach(i => i.onchange = run);
+    run();
+  };
+  const onSubject = key => {
+    const p = player();
+    $("#market").innerHTML = p ? Object.keys(p.markets).map(k => `<option value="${k}">${esc(d.player_markets[k])}</option>`).join("") : d.team_markets.map(t => `<option value="${t.key}">${esc(t.label)}</option>`).join("");
+    if (typeof key === "string") $("#market").value = key;
+    $("#snap").value = "";
+    onMarket();
+  };
+  el.querySelector("form").onsubmit = e => { e.preventDefault(); run(); };
+  $("#subject").onchange = () => onSubject();
+  $("#market").onchange = onMarket;
+  // Ny linje gør kildens odds ugyldige, da de hører til den oprindelige linje.
+  $("#line").onchange = () => { el.querySelectorAll("[data-o]").forEach(i => i.value = ""); run(); };
+  $("#snap").onchange = run;
+  if (ps.some(p => p.player_id === preselect)) $("#subject").value = preselect;
+  onSubject();
+  return (p, k) => { $("#subject").value = p; onSubject(k); };
+}
+
+function result(e) {
+  const eff = e.factors.some(f => f.effect != null);
+  const L = e.line == null || e.options[0].selection === "home" ? "" : " " + num(e.line, e.line % 1 ? 1 : 0), odds = e.margin != null;
+  return `${e.warnings.length ? `<div class="note"><strong>Advarsel</strong>${e.warnings.map(w => `<p>${esc(w)}</p>`).join("")}</div>` : ""}
+  <p class="muted">${esc(e.label)}: ${esc(e.title)}</p>
+  <div class="opts">${e.options.map(o => `<div><div>${esc(o.label)}${L}</div><div class="big">${["ja", "nej"].includes(o.selection) ? chance(o.p) : pct(o.p)}</div>
+    <div class="range" aria-hidden="true"><i style="left:${o.lo * 100}%;width:${(o.hi - o.lo) * 100}%"></i><b style="left:${o.p * 100}%"></b></div>
+    <div class="small muted">Usikkerhed: ${o.selection === "ja" ? `${chance(o.lo)} til ${chance(o.hi)}` : `${pct(o.lo)} til ${pct(o.hi)}`}</div><button data-save="${o.selection}">Gem i min liste</button></div>`).join("")}</div>
+  <dl class="kv"><dt>Konfidens</dt><dd><strong>${esc(e.confidence)}</strong></dd><dt>Stikprøve</dt><dd>${esc(e.sample_label)}</dd><dt>${e.subject.startsWith("cy|") ? "Alle markeder" : "Middelværdi"}</dt><dd>${esc(e.mean_label)}</dd></dl>
+  <div class="cols"><div><h2>Vigtigste faktorer</h2>${table(["Faktor", "Værdi", ...(eff ? ["Effekt"] : [])], e.factors.map(f => [`${esc(f.name)}<br><span class="muted small">${esc(f.note)}</span>`, esc(f.value), ...(eff ? [f.effect == null ? "–" : signed(f.effect, "%", 0)] : [])]))}
+    <p class="small muted">Ikke medregnet: ${e.missing.map(esc).join(", ")}.</p></div>
+  <div><h2>Sammenligning med odds</h2>${odds ? table(["", ...e.options.map(o => esc(o.label))], [["Odds", ...e.options.map(o => num(o.odds, 2))],
+      ["Bookmaker uden margin", ...e.options.map(o => pct(o.fair, 1))], ["Model", ...e.options.map(o => pct(o.p, 1))], ["Forskel", ...e.options.map(o => signed(o.diff, "pp"))], ["Forventet værdi", ...e.options.map(o => signed(o.ev, "%"))]])
+      + `<p class="small muted">Bookmakerens margin: ${pct(e.margin, 1)}. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
+    : e.options[0].odds ? `${table(["", "Ja"], [["Odds", num(e.options[0].odds, 2)], ["Bookmaker, inkl. margin", pct(1 / e.options[0].odds, 1)], ["Model", pct(e.options[0].p, 1)], ["Forventet værdi", signed(e.options[0].ev, "%")]])}<p class="small muted">Bookmakerens margin kan ikke fjernes, når der kun er odds på den ene side. En positiv forventet værdi skyldes ofte, at modellen mangler viden, som bookmakeren har.</p>`
+    : e.options[0].selection === "ja" ? `<p class="muted">Indtast odds for at se forventet værdi. Der findes ingen gratis, åben kilde til cykelodds.</p>`
+    : `<p class="muted">Indtast odds for alle udfald for at fjerne marginen og se forventet værdi.</p>`}</div></div>
+  <p class="small muted">Usikkerheden er et 80 %-interval. Kilde: ${esc(e.source)}.</p>`;
+}
+
+/* ---------- Hold og spiller ---------- */
+async function favButton(kind, key, label) {
+  const on = (await api("favorites")).some(f => f.kind === kind && f.key === key);
+  return `<button id="fav" data-fav="${esc(JSON.stringify({kind, key, label}))}" aria-pressed="${on}">${on ? "★ Favorit" : "☆ Tilføj favorit"}</button>`;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("#fav");
+  if (!b) return;
+  try { const r = await api("favorites", JSON.parse(b.dataset.fav)); b.textContent = r.favorite ? "★ Favorit" : "☆ Tilføj favorit"; b.setAttribute("aria-pressed", r.favorite); }
+  catch { b.textContent = "Kunne ikke gemme. Prøv igen"; }
+});
+async function team(key) {
+  const [league, name] = key.split("|"), d = await api("team?" + new URLSearchParams({name, league})), points = ["NFL", "NBA"].includes(league), sport = league === "NFL" ? "nfl" : league === "NBA" ? "nba" : "fodbold";
+  const [fav, src] = await Promise.all([favButton("hold", key, name), sourceLine(...d.sources)]);
+  const goals = [...d.results].reverse().map(m => { const h = m.home === name; return {v: h ? m.home_goals : m.away_goals, tip: `${day(m.date)}: ${m.home} – ${m.away}\n${m.home_goals}-${m.away_goals}`, date: m.date}; });
+  app.innerHTML = `<div class="head"><div><h1>${esc(name)}</h1><p class="sub">${esc(league)}, sæson ${esc(d.season)}</p></div>${fav}</div>
+  <div class="cols"><section><h2>Kommende kampe</h2>${d.upcoming.map(m => `<a class="fix two" href="${esc(url("kamp", m.id))}"><span class="k">${day(localDay(m), {day: "numeric", month: "short"})}</span><span class="t">${esc(m.home)} – ${esc(m.away)}</span></a>`).join("") || "Ingen kendte kommende kampe."}</section>
+  <section><h2>Form</h2>${formTable([d.form], sport)}${d.form.missing ? `<p class="note small">Kilden mangler ${d.form.missing} resultater.</p>` : ""}</section></div>
+  ${goals.length ? `<section><h2>${points ? "Point" : "Mål"} pr. kamp i sæsonen</h2><div class="scroll"><div class="wide">${columns(goals)}</div></div></section>` : ""}
+  ${d.players.length ? `<section><h2>Spillere, gennemsnit pr. kamp i ${esc(d.season)}</h2>${table(["Spiller", "Kampe", "Snaps", ...Object.values(SHORT)], d.players.map(p => [`${link("spiller", p.player_id, p.name)} <span class="muted">${p.pos}</span>`, p.games, pct(p.snap), ...Object.keys(SHORT).map(k => num(p[k], 1))]))}</section>` : ""}
+  <section><h2>Resultater i sæsonen</h2>${d.results.length ? table(["Dato", "Kamp", "Resultat"], d.results.map(m => [day(m.date), `${esc(m.home)} – ${esc(m.away)}`, `${m.home_goals}-${m.away_goals}`]), 2) : NA}</section>${src}`;
+}
+async function scorer(d, id) {
+  const p = d.player, known = d.games.filter(g => g.known), sum = (gs, k) => gs.reduce((a, g) => a + g[k], 0);
+  const [fav, src] = await Promise.all([favButton("spiller", id, p.name), sourceLine(...d.sources)]);
+  const line = (n, gs) => [n, gs.length, sum(gs, "goals"), gs.filter(g => g.goals).length, sum(gs, "n") ? pct(sum(gs, "goals") / sum(gs, "n")) : "–"];
+  app.innerHTML = `<div class="head"><div><h1>${esc(p.name)}</h1><p class="sub">${teamLink(d.league, p.team)}, ${esc(d.league)}. Sæson ${esc(d.season)}.</p></div>${fav}</div>
+  <p class="info small">Kilden har kun målscorere. Minutter, skud og opstillinger er ikke tilgængelige, så 0 mål kan også betyde, at spilleren ikke var med.</p>
+  ${d.next ? `<section><h2>Næste kamp</h2><p>${day(d.next.date)}: ${esc(d.next.home)} – ${esc(d.next.away)}</p><a href="${esc(url("kamp", d.next.id))}/${esc(encodeURIComponent(id))}">Vurdér et marked i kampen</a></section>` : ""}
+  <section><h2>Mål pr. kamp i sæsonen</h2><div class="scroll"><div class="wide">${columns(known.map(g => ({v: g.goals, date: g.date, tip: `${day(g.date)} mod ${g.opponent}\nMål: ${g.goals}`})))}</div></div></section>
+  <section><h2>Form</h2>${table(["Periode", "Holdets kampe", "Mål", "Kampe med mål", "Andel af holdets mål"], [line("Seneste 5", known.slice(-5)), line("Seneste 10", known.slice(-10)), line(`Sæson ${esc(d.season)}`, known), line("Hjemme", known.filter(g => g.home)), line("Ude", known.filter(g => !g.home))])}</section>
+  <section><h2>Alle holdets kampe</h2>${table(["Dato", "Modstander", "Spillerens mål", "Holdets mål"], [...d.games].reverse().map(g => [day(g.date), `${esc(g.opponent)} (${g.home ? "h" : "u"})`, g.known ? g.goals : NA, g.n]), 2)}</section>${src}`;
+}
+async function riderPage(d, id) {
+  const p = d.player, [fav, src] = await Promise.all([favButton("spiller", id, p.name), sourceLine(...d.sources)]);
+  app.innerHTML = `<div class="head"><div><h1>${esc(p.name)}</h1><p class="sub">Cykelrytter, WorldTour</p></div>${fav}</div>
+  ${d.next.length ? `<section><h2>På startlisten til</h2>${d.next.map(r => `<p>${day(r.date)}: <a href="${esc(url("kamp", r.id))}/${esc(encodeURIComponent(id))}">${esc(r.name)}</a></p>`).join("")}</section>` : ""}
+  <section><h2>Form</h2>${table(["Periode", "Løb", "Sejre", "Top 3", "Top 10"], d.summary.map(s => [esc(s.label), s.n, s.wins, s.top3, s.top10]))}</section>
+  <section><h2>Resultater i databasen</h2>${d.results.length ? table(["Dato", "Løb", "Type", "Placering", "Startende"], d.results.map(r => [day(r.date), link("kamp", r.id, r.name), r.kind, place(r.rank), r.field]), 3) : NA}<p class="small muted">Etapeløb vises med den samlede placering. Etapesejre indgår ikke. Uden placering betyder oftest, at rytteren udgik.</p></section>${src}`;
+}
+async function player(id) {
+  const d = await api("player?id=" + encodeURIComponent(id));
+  if (d.kind === "cykling") return riderPage(d, id);
+  if (d.kind === "fodbold") return scorer(d, id);
+  const p = d.player, keys = Object.keys(d.markets);
+  const [fav, src] = await Promise.all([favButton("spiller", id, p.name), sourceLine("nflverse")]);
+  app.innerHTML = `<div class="head"><div><h1>${esc(p.name)}</h1><p class="sub">${p.team ? teamLink("NFL", p.team) : "Uden hold"}, ${p.pos}. Sæson ${d.season}.</p></div>${fav}</div>
+  ${d.note ? `<p class="note">${esc(d.note)}.</p>` : ""}
+  ${d.next ? `<section><h2>Næste kamp</h2><p>${day(d.next.date)}: ${esc(d.next.home)} – ${esc(d.next.away)}</p><a href="${esc(url("kamp", d.next.id))}/${esc(encodeURIComponent(id))}">Vurdér et marked i kampen</a></section>` : ""}
+  ${d.games.length ? `<section><h2>Kamp for kamp i ${d.season}</h2><div class="fields"><label>Statistik<select id="st">${keys.map(k => `<option value="${k}"${k === d.main ? " selected" : ""}>${esc(d.markets[k])}</option>`).join("")}</select></label></div><div class="scroll"><div class="wide" id="ch"></div></div></section>` : ""}
+  <section><h2>Aktuel form mod sidste sæson, gennemsnit pr. kamp</h2>${table(["Periode", "Kampe", "Snaps", ...keys.map(k => SHORT[k])], d.summary.map(([k, s]) => [k, s.n, pct(s.snap), ...keys.map(x => num(s[x], 1))]))}</section>
+  <section><h2>Alle kampe i ${d.season}</h2>${table(["Uge", "Modstander", "Snaps", ...keys.map(k => SHORT[k])], [...d.games].reverse().map(g => [g.round, `${esc(g.opponent)} (${g.home ? "h" : "u"})`, pct(g.snap), ...keys.map(k => num(g[k]))]), 2)}</section>${src}`;
+  if (!d.games.length) return;
+  const draw = () => { const k = $("#st").value; $("#ch").innerHTML = columns(d.games.map(g => ({v: g[k], date: g.date, tip: `Uge ${g.round} mod ${g.opponent}\n${d.markets[k]}: ${g[k]}`}))); };
+  $("#st").onchange = draw; draw();
+}
+
+/* ---------- Grafer ---------- */
+function columns(gs) {
+  const W = 760, H = 210, L = 36, B = 26, avg = gs.reduce((a, g) => a + g.v, 0) / gs.length, raw = Math.max(3, ...gs.map(g => g.v));
+  const unit = [1, 2, 5, 10, 20, 25, 50, 100, 200].find(u => raw / u <= 5), max = Math.ceil(raw / unit) * unit, step = (W - L) / gs.length, w = Math.min(24, step - 2), y = v => H - B - Math.max(v, 0) * (H - B - 12) / max;
+  const ticks = []; for (let t = 0; t <= max; t += unit) ticks.push(t);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Søjlediagram pr. kamp. Tallene står i tabellen nedenfor.">
+  ${ticks.map(t => `<line x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${t}</text>`).join("")}
+  ${gs.map((g, i) => { const x = L + i * step + (step - w) / 2, h = y(0) - y(g.v), r = Math.min(4, h);
+    return `<g data-tip="${esc(g.tip)}"><rect x="${L + i * step}" y="0" width="${step}" height="${H - B}" fill="transparent"/>${h > 0 ? `<path fill="var(--series)" d="M${x} ${y(0)}v${-(h - r)}q0 ${-r} ${r} ${-r}h${w - 2 * r}q${r} 0 ${r} ${r}v${h - r}z"/>` : ""}</g>`; }).join("")}
+  <line x1="${L}" x2="${W}" y1="${y(avg)}" y2="${y(avg)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4" pointer-events="none"/>
+  <text x="${L}" y="${H - 6}">${day(gs[0].date)}</text><text x="${(L + W) / 2}" y="${H - 6}" text-anchor="middle">Stiplet: gennemsnit ${num(avg, 1)}</text>${gs.length > 1 ? `<text x="${W}" y="${H - 6}" text-anchor="end">${day(gs.at(-1).date)}</text>` : ""}</svg>`;
+}
+function calib(bins) {
+  const W = 460, H = 340, L = 64, B = 44, T = 10, hi = Math.min(1, Math.ceil(Math.max(...bins.flatMap(b => [b.predicted, b.ci[1]])) * 5) / 5);
+  const x = v => L + v / hi * (W - L - 12), y = v => H - B - v / hi * (H - B - T), ticks = [0, 1, 2, 3, 4].map(i => i * hi / 4);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kalibrering: forudsagt mod faktisk hyppighed. Tallene står i tabellen.">
+  ${ticks.map(t => `<line x1="${L}" x2="${W - 12}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${pct(t)}</text><text x="${x(t)}" y="${H - B + 18}" text-anchor="middle">${pct(t)}</text>`).join("")}
+  <line x1="${x(0)}" y1="${y(0)}" x2="${x(hi)}" y2="${y(hi)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${x(hi * .74)}" y="${y(hi * .9)}" text-anchor="end">Perfekt kalibrering</text>
+  ${bins.map(b => `<g data-tip="${esc(`Model ${pct(b.predicted, 1)}, faktisk ${pct(b.actual, 1)}\n${b.hits} af ${b.n} vurderinger`)}"><line x1="${x(b.predicted)}" x2="${x(b.predicted)}" y1="${y(b.ci[0])}" y2="${y(b.ci[1])}" stroke="var(--series)" stroke-width="2" opacity=".5"/><circle cx="${x(b.predicted)}" cy="${y(b.actual)}" r="5" fill="var(--series)" stroke="var(--surface)" stroke-width="2"/><circle cx="${x(b.predicted)}" cy="${y(b.actual)}" r="14" fill="transparent"/></g>`).join("")}
+  <text x="${(L + W) / 2}" y="${H - 4}" text-anchor="middle">Modellens sandsynlighed</text><text transform="translate(10 ${(H - B) / 2}) rotate(-90)" text-anchor="middle">Faktisk hyppighed</text></svg>`;
+}
+const tip = $("#tip");
+document.addEventListener("pointermove", e => {
+  const t = e.target.closest?.("[data-tip]");
+  tip.hidden = !t;
+  if (!t) return;
+  tip.textContent = t.dataset.tip;
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.max(8, e.clientY - tip.offsetHeight - 12) + "px";
+});
+
+/* ---------- Modelkvalitet ---------- */
+async function model() {
+  const d = await api("backtest"), groups = {};
+  for (const r of d.reports) (groups[r.group] ||= []).push(r);
+  const verdict = b => b.ci[0] > 0 ? "bedre" : b.ci[1] < 0 ? "dårligere" : "ingen sikker forskel";
+  const cell = b => b ? `${num(b.brier, 4)}<br><span class="muted small">${signed(b.gain, "%")}, ${verdict(b)}</span>` : NA;
+  app.innerHTML = `<h1>Modelkvalitet</h1><p class="sub">Brier score er den gennemsnitlige kvadrerede fejl. Lavere er bedre.</p>
+  <p class="info">Indstillinger er valgt på den ældste sæson og målt på de nyere. Hver vurdering bruger kun tidligere kampdage i samme sæson. Spillertesten bruger grænser omkring spillerens gennemsnit, fordi historiske odds på spillermarkeder ikke er gratis. Den viser derfor ikke, om modellen kan slå en bookmaker.</p>
+  ${Object.entries(groups).map(([g, rs]) => { const names = [...new Set(rs.flatMap(r => Object.keys(r.baselines)))];
+    return `<section><h2>${esc(g)}</h2>${table(["Marked", "Model", ...names.map(n => `Mod ${esc(n)}`), "Kalibreringsfejl", "Vurderinger"], rs.map(r => [`${esc(r.label)}<br><span class="muted small">${day(r.start)} til ${day(r.end)}</span>`, `<strong>${num(r.brier, 4)}</strong>`, ...names.map(n => cell(r.baselines[n])), signed(r.ece, "pp").replace("+", ""), num(r.n)]))}</section>`; }).join("") || `<section>Backtest er ikke kørt endnu. Kør <code>python -m app.cli backtest</code>.</section>`}
+  ${d.reports.length ? `<section><h2>Kalibrering</h2><div class="fields"><label>Marked<select id="cl">${d.reports.map((r, i) => `<option value="${i}">${esc(r.group)}: ${esc(r.label)}</option>`).join("")}</select></label></div><div class="cols" id="cal"></div><p class="small muted">Lodrette streger er 95 %-intervaller. Grupper under 10 vurderinger vises ikke.</p></section>` : ""}
+  <section><h2>Løbende kontrol af kommende kampe</h2><p>Appen gemmer selv vurderinger af de næste 7 dages kampe og holder dem op mod resultaterne.</p>${d.live.length ? table(["Type", "Gemt", "Afgjort", "Model i gennemsnit", "Faktisk", "Brier score"], d.live.map(l => [l.group, num(l.saved), num(l.settled), l.settled ? pct(l.mean_p, 1) : "–", l.settled ? pct(l.hit_rate, 1) : "–", l.settled ? num(l.brier, 4) : "–"])) : "Ingen gemte vurderinger endnu."}</section>${await sourceLine("nflverse", "openfootball", "openligadb", "wikipedia", "wikidata")}`;
+  if (!d.reports.length) return;
+  const draw = () => { const b = d.reports[$("#cl").value].bins; $("#cal").innerHTML = `<div>${calib(b)}</div>${table(["Model", "Faktisk", "Ramt", "Antal"], b.map(x => [pct(x.predicted, 1), pct(x.actual, 1), num(x.hits), num(x.n)]))}`; };
+  $("#cl").onchange = draw; draw();
+}
+
+/* ---------- Lister og kilder ---------- */
+async function list() {
+  const d = await api("list");
+  const st = i => i.status === "afventer" ? "Afventer" : `${i.status[0].toUpperCase() + i.status.slice(1)} (${esc(i.actual)})`;
+  app.innerHTML = `<h1>Min liste</h1><p class="sub">Vurderinger afgøres automatisk, når resultatet er hentet.${d.brier != null ? ` Brier score for ${d.settled} afgjorte: ${num(d.brier, 3)}.` : ""}</p>
+  <section>${d.items.length ? table(["Vurdering", "Kamp", "Model", "Usikkerhed", "Konfidens", "Odds", "Forventet værdi", "Udfald", ""], d.items.map(i => [`${i.subject === "hold" ? "" : link("spiller", i.subject, i.label) + "<br>"}${esc(i.text)}`, `${link("kamp", i.match_id, versus(i))}<br><span class="muted small">${day(i.date)}</span>`, chance(i.p), `${chance(i.lo)}–${chance(i.hi)}`, esc(i.confidence), i.odds ? num(i.odds, 2) : "–", i.odds ? signed(i.p * i.odds - 1, "%") : "–", st(i), `<button data-del="${i.id}" aria-label="Fjern ${esc(i.text)}">Fjern</button>`]), 2) : 'Listen er tom. Åbn en <a href="#/">kommende kamp</a>, og vælg "Gem i min liste" ved en vurdering.'}</section>${WEB ? `<section><h2>Sikkerhedskopi</h2><p>Listen og favoritterne findes kun i denne browser. Gem en kopi, hvis du vil flytte dem eller være sikker på ikke at miste dem.</p><p><button id="backup">Gem kopi</button> <button id="restore">Indlæs kopi</button><input id="file" type="file" accept=".json,application/json" hidden></p><p id="note" role="status"></p></section>` : ""}`;
+  if (WEB) {
+    $("#backup").onclick = async () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([await engine.ask({backup: true})], {type: "application/json"}));
+      a.download = `sportsanalytikeren-${new Date().toLocaleDateString("sv-SE")}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+    };
+    $("#restore").onclick = () => $("#file").click();
+    $("#file").onchange = async e => {
+      let text;
+      try { await stay(engine.ask({restore: await e.target.files[0].text()})); await list(); text = "Kopien er indlæst."; } catch (err) { text = err.message; }
+      if ($("#note")) $("#note").textContent = text;
+    };
+  }
+  app.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api("list/" + b.dataset.del, null, "DELETE"); list(); });
+}
+async function favorites() {
+  const f = await api("favorites");
+  app.innerHTML = `<h1>Favoritter</h1><section>${f.map(x => `<a class="fix two" href="${esc(url(x.kind, x.key))}"><span class="k">${x.kind === "hold" ? "Hold" : "Spiller"}</span><span class="t">${esc(x.label)}</span></a>`).join("") || "Du har ingen favoritter endnu. Søg efter et hold eller en spiller for at tilføje en."}</section>`;
+}
+async function sourcesPage() {
+  const s = await api("status");
+  app.innerHTML = `<h1>Kilder</h1><p class="sub">Appen henter selv alle data fra gratis, åbne kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
+  <section><h2>Dækning i den aktuelle sæson</h2>${table(["Liga", "Kilder", "Sæson", "Resultater", "Nyeste resultat", "Mangler", "Uden dato", "Målscorere"], s.coverage.map(c => [esc(c.league), c.sources.map(i => esc(s.sources.find(x => x.id === i)?.name || i)).join(", "), esc(c.season), num(c.played), c.latest ? day(c.latest) : NA, c.stale ? `⚠ ${num(c.missing)}` : num(c.missing), num(c.undated), c.scorers == null ? "–" : pct(c.scorers)]), 3)}
+  <p class="small muted">Et resultat mangler, når kampen er spillet, men kilden ikke har det endnu, eller når to sider i Wikipedia er uenige. I Superligaen har nogle resultater ingen kendt dato, og kommende kampe uden dato vises ikke. Målscorere viser, hvor stor en del af målene der har kendt målscorer.</p></section>
+  ${s.sources.map(x => `<section><h2><a href="${esc(x.url)}" rel="noreferrer">${esc(x.name)}</a></h2><dl class="kv"><dt>Indhold</dt><dd>${esc(x.description)}</dd><dt>Vilkår</dt><dd>${esc(x.terms)}</dd><dt>Seneste nye data</dt><dd>${stamp(x.last_updated)}</dd><dt>Senest tjekket</dt><dd>${stamp(x.last_checked)}</dd><dt>Status</dt><dd>${esc(x.status)}</dd></dl></section>`).join("")}
+  <section><h2>Ikke dækket</h2><p>Der er ingen åben kilde, som klart må bruges, til skud på mål, hjørnespark, kort, opstillinger og spillerstatistik i NBA. I fodbold er mål den eneste spillerstatistik. Skader i NBA og fodbold er heller ikke med. I cykling mangler etaper, rutens profil og løb uden for WorldTour.</p></section>${WEB ? `<section><h2>Program</h2><p>Beregningerne kører med <a href="https://github.com/pyodide/pyodide" rel="noreferrer">Pyodide</a> (MPL-2.0) og <a href="https://numpy.org" rel="noreferrer">NumPy</a> (BSD).</p></section>` : ""}`;
+}
+
+/* ---------- Ruter, søgning og tema ---------- */
+const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": list, favoritter: favorites, model, kilder: sourcesPage};
+async function route() {
+  const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + p ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  tip.hidden = true;
+  turn++;
+  app.innerHTML = `<p class="muted">${WEB && !engine.ready ? "Gør beregningerne klar. Første gang hentes ca. 20 MB, så det kan tage lidt tid…" : "Henter…"}</p>`;
+  scrollTo(0, 0);
+  try { await (pages[p] || home)(...args); } catch (e) { fail(e); }
+}
+addEventListener("hashchange", route);
+const q = $("#q"), hits = $("#hits");
+let timer;
+q.oninput = () => { clearTimeout(timer); timer = setTimeout(async () => {
+  const v = q.value;
+  if (v.trim().length < 2) { hits.hidden = true; return; }
+  const r = await api("search?q=" + encodeURIComponent(v));
+  if (v !== q.value) return;
+  hits.innerHTML = r.map(x => `<a href="${esc(url(x.kind, x.key))}">${esc(x.label)}<small>${esc(x.sub)}</small></a>`).join("") || "<p>Ingen resultater</p>";
+  hits.hidden = false;
+}, 200); };
+document.addEventListener("click", e => { if (e.target.closest("#hits a")) q.value = ""; if (e.target !== q) hits.hidden = true; });
+const root = document.documentElement, dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme:dark)").matches;
+const label = () => $("#theme").textContent = dark() ? "Lys" : "Mørk";
+$("#theme").onclick = () => { root.dataset.theme = dark() ? "light" : "dark"; localStorage.setItem("tema", root.dataset.theme); label(); };
+label(); route();

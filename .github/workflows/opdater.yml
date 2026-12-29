@@ -1,0 +1,44 @@
+# Henter nye data, regner og offentliggør appen på GitHub Pages.
+name: Opdater appen
+on:
+  schedule:
+    - cron: "23 */3 * * *"  # hver 3. time; kilder uden kampe i nærheden springes over
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: opdater
+  cancel-in-progress: false
+jobs:
+  opdater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - id: pages
+        uses: actions/configure-pages@v5
+      - uses: actions/cache@v4
+        with:
+          path: data/pyodide-*
+          key: motor-${{ hashFiles('app/publish.py') }}
+      - run: python -m app.cli publish site "$ADRESSE"
+        env:
+          ADRESSE: ${{ steps.pages.outputs.base_url }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

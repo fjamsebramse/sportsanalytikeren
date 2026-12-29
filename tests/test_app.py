@@ -1,0 +1,642 @@
+"""TESTDATA: alle hold, spillere og tal her er opdigtede og bruges kun i automatiske test."""
+import json
+import gzip
+import sqlite3
+import zipfile
+import math
+import random
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+import numpy as np
+import pytest
+
+from app import cycling, db, players, publish, web, scorers, service, teams
+from app.sources import base, names, nflverse, openfootball, openligadb, wikidata, wikipedia
+from app.stats import Unavailable, american, devig, nb_pmf, nb_tail
+
+TEAMS = [f"TEST {c}" for c in "ABCDEFGH"]
+SEASON = str(nflverse.current_season(date.today()))
+
+
+# ---------- Beregninger ----------
+def test_distribution():
+    rng = np.random.default_rng(0)
+    mu, a, b = 60., 10., .1
+    size = mu / (a + b * mu)
+    x = rng.negative_binomial(size, size / (size + mu), 300_000)
+    assert x.var() == pytest.approx((1 + a) * mu + b * mu ** 2, rel=.02)
+    for line in (30.5, 65.5, 120.5):
+        assert nb_tail(mu, a, b, line) == pytest.approx((x > line).mean(), abs=.004)
+    assert nb_tail(1.3, 0, 0, 1.5) == pytest.approx(1 - math.exp(-1.3) * 2.3, abs=1e-5)
+    assert nb_pmf(1.3, 0, 30).sum() == pytest.approx(1)
+
+
+def test_odds():
+    margin, fair = devig([2.0, 1.8])
+    assert margin == pytest.approx(1 / 2 + 1 / 1.8 - 1) and sum(fair) == pytest.approx(1)
+    assert american(-166) == pytest.approx(1.602, abs=.001) and american(140) == pytest.approx(2.4)
+    with pytest.raises(ValueError):
+        devig([1, 2])
+
+
+def test_team_probabilities():
+    prm = teams.Params()
+    p = teams.probabilities("goals", 1.5, 1.1, 0, prm, "vinder", None)
+    assert sum(p.values()) == pytest.approx(1, abs=1e-6)
+    level = teams.probabilities("goals", 1.5, 1.1, 0, prm, "handicap", 0)  # uafgjort = pengene tilbage
+    assert level["home"] == pytest.approx(p["home"] / (p["home"] + p["away"]))
+    half = teams.probabilities("goals", 1.5, 1.1, 0, prm, "handicap", -.5)
+    assert half["home"] == pytest.approx(p["home"], abs=1e-6)
+    lam = 2.6
+    assert teams.probabilities("goals", 1.5, 1.1, 0, prm, "total", 2.5)["under"] == pytest.approx(
+        math.exp(-lam) * (1 + lam + lam ** 2 / 2), abs=1e-4)
+    assert teams.probabilities("points", 24, 21, 0, prm, "handicap", -3)["home"] == pytest.approx(.5)
+
+
+def test_ratings_find_strong_team():
+    rnd, games = random.Random(1), []
+    for r in range(14):
+        o = TEAMS[:]
+        rnd.shuffle(o)
+        for h, a in zip(o[::2], o[1::2]):
+            g = lambda t: 3 if t == "TEST A" else 1
+            games.append(dict(home=h, away=a, home_goals=g(h), away_goals=g(a), extra={}, date=f"2026-01-{r + 1:02d}"))
+    R = teams.Ratings(games, "goals", teams.Params())
+    assert R.att[R.names["TEST A"]] == max(R.att) and R.expected("TEST A", "TEST B")[0] > 2
+
+
+# ---------- Kilder ----------
+def test_openfootball():
+    base = dict(round="Matchday 3", team1="Arsenal FC", team2="Hull City AFC", time="15:00")
+    rows = list(openfootball.parse({"matches": [
+        dict(base, date="2026-09-05", score=[0, 0]), dict(base, date="2026-12-05"),
+        dict(base, date="2026-09-05", score={"ft": [2, 1]})]}, "2026-27", "Premier League", "Europe/London"))
+    assert [r[10:12] for r in rows] == [(0, 0), (None, None), (2, 1)]
+    assert rows[0][6].startswith("2026-09-05T14:00") and rows[1][6].startswith("2026-12-05T15:00")
+    assert rows[0][8:10] == ("Arsenal", "Hull City")
+
+
+def test_nfl_merge_counts_zero_games():
+    zero = {k: "0" for k in db.STATS if k != "tds"} | dict(rushing_tds="0", receiving_tds="0")
+    stats = [zero | dict(position="WR", game_id="g1", player_id="p1", team="A", opponent_team="B", season="2026",
+                         targets="7", receiving_yards="80", receiving_tds="1")]
+    snaps = [dict(position="WR", pfr_player_id=x, offense_snaps=n, offense_pct=".8", game_id=g, team="A", opponent="B",
+                  season="2026") for x, g, n in (("x1", "g1", "50"), ("x1", "g2", "40"), ("x2", "g1", "0"))]
+    out = {(r[0], r[3]): r for r in nflverse.merge_player_games(stats, snaps, {"x1": "p1", "x2": "p2"},
+                                                                {"g1": "2026-10-01", "g2": "2026-10-08"})}
+    assert set(out) == {("g1", "p1"), ("g2", "p1")}  # g2: på banen uden targets tæller som 0
+    assert out["g1", "p1"][-1] == 1 and out["g2", "p1"][-1] == 0
+
+
+# ---------- App med testdata ----------
+def seed(con):
+    rnd, now = random.Random(3), date.today()
+    line = json.dumps(dict(spread_line=3, total_line=44.5, home_moneyline=-160, away_moneyline=140))
+    for r in range(11):
+        d = now - timedelta(7 * (10 - r) - 3)  # sidste runde ligger tre dage ude i fremtiden
+        order = TEAMS[:]
+        rnd.shuffle(order)
+        for h, a in zip(order[::2], order[1::2]):
+            mid, done = f"n{r}-{h[-1]}{a[-1]}", d < now
+            kick = datetime(d.year, d.month, d.day, 18, tzinfo=timezone.utc).isoformat(timespec="minutes")
+            con.execute(db.UPSERT_MATCH, (mid, "nflverse", "nfl", "NFL", SEASON, d.isoformat(), kick, r + 1, h, a,
+                                          rnd.randint(10, 35) if done else None, rnd.randint(7, 30) if done else None, line))
+            if not done:
+                continue
+            for t, o in ((h, a), (a, h)):
+                for n, (pos, c, tg) in enumerate((("RB", 14, 3), ("WR", 0, 8))):
+                    v = dict(carries=c + (rnd.randint(-4, 4) if c else 0), targets=tg + rnd.randint(-2, 2))
+                    v |= dict(rushing_yards=v["carries"] * 4, receptions=v["targets"] - 1, receiving_yards=v["targets"] * 8)
+                    con.execute(f"INSERT INTO player_games VALUES({','.join('?' * (8 + len(db.STATS)))})",
+                                (mid, SEASON, d.isoformat(), f"{t}-{pos}", t, o, pos, .7, *(v.get(s, 0) for s in db.STATS)))
+    for t in TEAMS:
+        for pos in ("RB", "WR"):
+            con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)", (f"{t}-{pos}", f"{t} {pos}", pos, t, "ACT", 10))
+    prm = json.dumps(dict(a=10, b=.1))
+    for k in players.MARKETS:
+        con.execute("INSERT INTO backtests VALUES(?,?,?,?)", (f"spiller:{k}", "2020", prm, json.dumps(dict(
+            label=k, group="TESTDATA", baselines={}, bins=[], brier=.2, ece=0, n=1, start="2020-01-01", end="2020-01-01"))))
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setenv("SPORT_NO_UPDATE", "1")
+    from app.main import app
+    with TestClient(app) as c:
+        with db.connect() as con:
+            seed(con)
+        yield c
+
+
+def next_match(c):
+    return c.get("/api/matches").json()[0]
+
+
+def test_future_match_flow(client):
+    m = next_match(client)
+    d = client.get("/api/match", params={"id": m["id"]}).json()
+    assert {t["key"] for t in d["team_markets"]} >= {"points:vinder", "points:total", "points:handicap"} and d["players"]
+    body = dict(match_id=m["id"], subject=f"{m['home']}-RB", market="rushing_yards", line=45.5, odds=[1.9, 1.9])
+    e = client.post("/api/estimate", json=body).json()
+    o = e["options"][0]
+    assert 0 <= o["lo"] <= o["p"] <= o["hi"] <= 1 and o["fair"] == pytest.approx(.5) and o["ev"] == pytest.approx(o["p"] * 1.9 - 1)
+    low = client.post("/api/estimate", json=body | dict(snap=.2)).json()
+    assert low["options"][0]["p"] < o["p"]
+    assert client.post("/api/list", json=body | dict(selection="over")).status_code == 200
+    for t in d["team_markets"]:
+        r = client.post("/api/estimate", json=dict(match_id=m["id"], subject="hold", market=t["key"], line=t["line"], odds=t["odds"])).json()
+        assert sum(x["p"] for x in r["options"]) == pytest.approx(1, abs=1e-6)
+    assert client.get("/api/list").json()["items"][0]["status"] == "afventer"
+    for bad in (dict(line=45), dict(line=None), dict(market="findes-ikke"), dict(odds=[1.9, None])):
+        assert client.post("/api/estimate", json=body | bad).status_code == 422
+    # Kampen spilles: vurderingen afgøres først, når spillerdata er kommet.
+    with db.connect() as con:
+        con.execute("UPDATE matches SET home_goals=20, away_goals=10 WHERE id=?", (m["id"],))
+        assert service.settle(con) == 0
+        con.execute("INSERT INTO player_games(match_id,season,date,player_id,team,opponent,pos,rushing_yards) VALUES(?,?,?,?,?,?,?,?)",
+                    (m["id"], SEASON, m["date"], body["subject"], m["home"], m["away"], "RB", 80))
+        assert service.settle(con) == 1
+    assert client.get("/api/list").json()["items"][0]["status"] == "ramt"
+    assert "unavailable" in client.post("/api/estimate", json=body).json()
+
+
+def test_estimate_ignores_later_games(client):
+    with db.connect() as con:
+        D = players.Data(con)
+        r = [g for g in D.by_player[SEASON, "TEST A-RB"]][6]
+        target = [(r["player_id"], SEASON, r["date"], r["team"], r["opponent"], "RB", (23., 3.))]
+        before = players.predict(D.features("rushing_yards", target), "rushing_yards", players.Params())["mean"][0]
+        con.execute("UPDATE player_games SET rushing_yards=999, carries=50 WHERE date>=?", (r["date"],))
+        after = players.predict(players.Data(con).features("rushing_yards", target), "rushing_yards", players.Params())["mean"][0]
+    assert before == after
+
+
+def test_injured_player_is_not_estimated(client):
+    m = next_match(client)
+    pid = f"{m['home']}-RB"
+    with db.connect() as con:
+        con.execute("INSERT INTO injuries VALUES(?,?,?,?,?,?)", (pid, SEASON, m["round"], "Knee", "Out", ""))
+    body = dict(match_id=m["id"], subject=pid, market="rushing_yards", line=45.5)
+    assert "ude" in client.post("/api/estimate", json=body).json()["unavailable"]
+    assert not next(p for p in client.get("/api/match", params={"id": m["id"]}).json()["players"] if p["player_id"] == pid)["available"]
+
+
+def test_snapshot_and_settlement_rules(client):
+    with db.connect() as con:
+        assert service.snapshot(con) > 0
+        n = con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+        service.snapshot(con)
+        assert con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == n  # erstatter, dublerer ikke
+        m = service.get_match(con, next_match(client)["id"]) | dict(home_goals=24, away_goals=21)
+        case = lambda market, line, sel: service.outcome(con, dict(subject="hold", market=market, line=line, selection=sel), m)[0]
+        assert case("points:handicap", -3, "home") == "annulleret"
+        assert case("points:handicap", -3.5, "away") == "ramt"
+        assert case("points:total", 44.5, "under") == "ikke ramt"
+        assert case("points:vinder", None, "home") == "ramt"
+
+
+def seed_league(con, league, rounds, played, start, seed_=5):
+    rnd = random.Random(seed_)
+    for r in range(rounds):
+        d, o = start + timedelta(7 * r), TEAMS[:]
+        rnd.shuffle(o)
+        for h, a in zip(o[::2], o[1::2]):
+            res = (rnd.randint(0, 3), rnd.randint(0, 2)) if r < played else (None, None)
+            con.execute(db.UPSERT_MATCH, (f"t{r}{h}{a}", "openligadb", "fodbold", league, "2099-00", d.isoformat(),
+                                          f"{d}T23:59+00:00", r + 1, h, a, *res, "{}"))
+
+
+def test_football_flow(client):
+    with db.connect() as con:
+        seed_league(con, "Premier League", 10, 9, date.today() - timedelta(7 * 9 - 2))
+    m = client.get("/api/matches", params={"sport": "fodbold"}).json()[0]
+    d = client.get("/api/match", params={"id": m["id"]}).json()
+    assert {t["key"] for t in d["team_markets"]} == {f"goals:{k}" for k in ("vinder", "total", "handicap", "hjemme", "ude")}
+    assert d["form"][0]["last5"]["n"] == 5 and d["sources"][0] == "openligadb"
+    e = client.post("/api/estimate", json=dict(match_id=m["id"], subject="hold", market="goals:vinder", odds=[2.1, 3.4, 3.6])).json()
+    assert len(e["options"]) == 3 and e["margin"] > 0
+    assert client.post("/api/import", json={"text": "x"}).status_code == 404  # ingen manuel upload
+
+
+def test_goalscorer_flow(client):
+    with db.connect() as con:
+        seed_league(con, "Premier League", 10, 9, date.today() - timedelta(7 * 9 - 2))
+        for m in con.execute("SELECT * FROM matches WHERE league='Premier League' AND home_goals IS NOT NULL").fetchall():
+            for t, n in ((m["home"], m["home_goals"]), (m["away"], m["away_goals"])):
+                db.save_scorers(con, m["id"], t, {f"Test Spids{t[-1]}": n - 1, "": 1} if n > 1 else {f"Spids{t[-1]}": n} if n else {}, 1)
+        con.execute("INSERT INTO backtests VALUES('spiller:maal','2020','{}','{}')")
+        con.execute("DELETE FROM scorers WHERE team='TEST H'")            # uden målscorere: ingen vurdering
+        for m in service.upcoming(con, league="Premier League"):
+            ps, reasons = service.goal_squad(con, m)
+            assert {p["team"] for p in ps} == {m["home"], m["away"]} - {"TEST H"} and len(reasons) == ("TEST H" in (m["home"], m["away"]))
+            for p in ps:                                                  # kort og langt navn er samme spiller
+                e = service.estimate(con, m["id"], p["player_id"], "maal", .5)
+                o, two = e["options"][0], service.estimate(con, m["id"], p["player_id"], "maal", 1.5)["options"][0]
+                assert p["name"] == f"Test Spids{p['team'][-1]}" and 0 < o["lo"] <= o["p"] <= o["hi"] < 1 and two["p"] < o["p"] == pytest.approx(p["p"])
+                assert service.player_page(con, p["player_id"])["games"]
+        with pytest.raises(ValueError):
+            service.estimate(con, m["id"], p["player_id"], "maal", 1)
+        # En kamp, der er spillet i dag, må hverken vælte vurderingen eller tælle halvt med.
+        con.execute(db.UPSERT_MATCH, ("idag", "openligadb", "fodbold", "Premier League", "2099-00", service.today(), None, 9,
+                                      m["home"], "TEST X", 2, 0, "{}"))
+        db.save_scorers(con, "idag", m["home"], {"Helt Ny": 2}, 1)
+        service._cache.clear()
+        again = service.goal_squad(con, m)[0]
+        assert "Helt Ny" not in {x["name"] for x in again}
+        assert service.estimate(con, m["id"], p["player_id"], "maal", .5)["options"][0]["p"] == pytest.approx(p["p"])
+        con.execute("DELETE FROM matches WHERE id='idag'")
+        service._cache.clear()
+        # Afgøres først, når kampens målscorere er kendt. Selvmål tæller ikke for spilleren.
+        side = "home" if p["team"] == m["home"] else "away"
+        con.execute(f"UPDATE matches SET home_goals=1, away_goals=1, {side}_goals=2 WHERE id=?", (m["id"],))
+        r, m2 = dict(subject=p["player_id"], market="maal", line=.5, selection="over"), service.get_match(con, m["id"])
+        assert service.outcome(con, r, m2) is None
+        db.save_scorers(con, m["id"], p["team"], {"": 1, f"T. Spids{p['team'][-1]}": 1}, 1)
+        assert service.outcome(con, r, m2) == ("ramt", "1 mål")
+        db.save_scorers(con, m["id"], p["team"], {"": 1, "Anden Mand": 1}, 1)
+        assert service.outcome(con, r, m2) == ("ikke ramt", "0 mål")
+
+
+def test_goalscorer_text():
+    g = wikipedia.goalscorers
+    assert g("\n*[[Kai Havertz|Havertz]] {{goal|28||80}}, {{yel|84}}\n*[[Martín (footballer, born 2001)|Martín]] {{yel|3}}") == {"Kai Havertz": 2}
+    assert g("[[A Meling|Meling]] {{goal|1|[[Own goal|o.g.]]}}<Br>[[B Beck|Beck]] {{goal|16|pen.}} {{goal|45+4|[[C C|C]]}}") == {"": 1, "B Beck": 2}
+    assert g("\n* [[D D|D]] {{goal|}}") == {"D D": 1} and g("\n* {{goal}}") is None and g("") == {}
+    assert scorers.canonical(["Haaland", "E. Haaland", "Erling Haaland", "Silva", "Bernardo Silva", "Thiago Silva"]) == {
+        "Haaland": "Erling Haaland", "E. Haaland": "Erling Haaland", "Erling Haaland": "Erling Haaland", "Silva": "Silva",
+        "Bernardo Silva": "Bernardo Silva", "Thiago Silva": "Thiago Silva"}
+
+
+def test_openligadb_scorers():
+    goal = lambda a, b, n, own=False: dict(scoreTeam1=a, scoreTeam2=b, goalGetterID=len(n), goalGetterName=n, isOwnGoal=own)
+    m = dict(team1=dict(teamName="A"), team2=dict(teamName="B"), matchIsFinished=True)
+    out = lambda *g: [x[2] for x in openligadb.scorers([m | dict(goals=list(g))], "2026-27", "Bundesliga", {"A", "B"})]
+    assert out(goal(1, 1, "Poulsen, Yussuf"), goal(1, 0, "X", True)) == [{"": 1}, {"Yussuf Poulsen": 1}]
+    assert out(goal(2, 0, "Kane")) == []  # hul i listen
+
+
+# ---------- Cykling ----------
+def seed_races(con, upcoming_field=60):
+    rnd = random.Random(4)
+    for i in range(30):
+        d = date.today() - timedelta(10 * (29 - i) - 8)  # det sidste løb ligger otte dage ude i fremtiden
+        rid, future = f"cyk-{i}", d >= date.today()
+        con.execute("INSERT INTO matches(id,source,sport,league,season,date,home,away,home_goals,away_goals) VALUES(?,?,?,?,?,?,?,'',?,?)",
+                    (rid, "wikidata", "cykling", "WorldTour", str(d.year), d.isoformat(), f"TEST Løb {i}", *((None, None) if future else (0, 0))))
+        con.execute("INSERT INTO races VALUES(?,?,?,?,?,?,?)", (rid, f"Q{i}", f"TEST {i}", f"s{i % 10}", "dag" if i % 3 else "etape", d.isoformat(), 1))
+        order = sorted(range(60), key=lambda r: r * .25 + rnd.gauss(0, 3))  # rytter 0 er stærkest
+        con.executemany("INSERT INTO race_riders VALUES(?,?,?,?)", [(rid, f"R{r}", r + 1, None if future or n >= 50 else n + 1)
+                                                                 for n, r in enumerate(order) if not future or r < upcoming_field])
+    con.executemany("INSERT INTO riders VALUES(?,?)", [(f"R{r}", f"TEST Rytter {r}") for r in range(60)])
+    con.execute("INSERT INTO backtests VALUES('cykling:vinder:dag','2020',?,'{}')", (json.dumps(dict(dag=[1, 1, .5, .5], etape=[1, 1, .5, .5], off_dag=.1, off_etape=.1)),))
+
+
+def test_cycling_model():
+    rng, truth, cases = np.random.default_rng(0), np.array([1.5, -.5, .8, 0]), []
+    for _ in range(60):
+        x = rng.normal(size=(80, 4))
+        order = np.argsort(-(x @ truth + rng.gumbel(size=80)))
+        rank = np.empty(80, int)
+        rank[order] = np.arange(1, 81)
+        cases.append((x, list(rank)))
+    assert cycling.fit(cases) == pytest.approx(truth, abs=.15)
+    s = np.array([1., 0, 0, -1] + [0] * 16)
+    p = cycling.simulate(s, 0, sims=40_000)
+    assert p[0, 0] == pytest.approx(math.e / np.exp(s).sum(), abs=.01) and p.sum(0) == pytest.approx([1, 3, 10])
+    assert (np.diff(p, axis=1) >= 0).all()  # vinder <= top 3 <= top 10
+    assert cycling.simulate(s, .3)[0, 2] < p[0, 2]
+
+
+def test_cycling_flow(client):
+    with db.connect() as con:
+        seed_races(con)
+    m, = client.get("/api/matches", params={"sport": "cykling"}).json()
+    d = client.get("/api/match", params={"id": m["id"]}).json()
+    assert len(d["riders"]) == 60 and d["riders"][0]["id"] in {f"cy|R{i}" for i in range(6)} and len(d["previous"]) == 2
+    assert sum(r["p"][0] for r in d["riders"]) == pytest.approx(1)
+    body = dict(match_id=m["id"], subject=d["riders"][0]["id"], market="top3", odds=[2.5, None])
+    e = client.post("/api/estimate", json=body).json()
+    o = e["options"][0]
+    assert 0 <= o["lo"] <= o["p"] <= o["hi"] <= 1 and o["ev"] == pytest.approx(o["p"] * 2.5 - 1) and e["margin"] is None
+    assert client.post("/api/list", json=body | dict(selection="ja")).status_code == 200
+    for bad in (dict(market="points:vinder"), dict(subject="hold"), dict(odds=[1, None])):
+        assert client.post("/api/estimate", json=body | bad).status_code == 422
+    assert "unavailable" in client.post("/api/estimate", json=body | dict(subject="cy|R999")).json()
+    assert client.get("/api/player", params={"id": "cy|R0"}).json()["next"][0]["id"] == m["id"]
+    assert {h["kind"] for h in client.get("/api/search", params={"q": "test rytter 1"}).json()} == {"spiller"}
+    with db.connect() as con:
+        assert service.snapshot(con) >= 0 and service.status(con)["coverage"]
+        race = service.get_match(con, m["id"])
+        out = lambda rider, market, sel: service.outcome(con, dict(subject=f"cy|{rider}", market=market, line=None, selection=sel), race)
+        con.execute("UPDATE race_riders SET rank=3 WHERE race_id=? AND rider_id='R1'", (m["id"],))
+        assert out("R1", "top3", "ja") == ("ramt", "nr. 3") and out("R1", "vinder", "ja")[0] == "ikke ramt"
+        assert out("R2", "top10", "nej") == ("ramt", "udgik") and out("R999", "top10", "ja")[0] == "annulleret"
+
+
+def test_incomplete_startlist_is_refused(client):
+    with db.connect() as con:
+        seed_races(con, upcoming_field=40)
+        m = service.upcoming(con, sport="cykling")[0]
+        d = service.race_detail(con, service.get_match(con, m["id"]))
+        assert not d["riders"] and "ikke komplet" in d["reason"]
+
+
+def test_cycling_ignores_later_races(client):
+    with db.connect() as con:
+        seed_races(con)
+        race = lambda D: D.by_id["cyk-20"]
+        prm = cycling.Params(dag=(1, 1, 1, 1), etape=(1, 1, 1, 1))
+        before = cycling.predict(D := cycling.Data(con), race(D), prm)[1]
+        con.execute("UPDATE race_riders SET rank=1 WHERE rider_id='R50' AND race_id IN (SELECT id FROM matches WHERE date>=(SELECT date FROM matches WHERE id='cyk-20'))")
+        after = cycling.predict(D := cycling.Data(con), race(D), prm)[1]
+    assert (before == after).all()
+
+
+def test_wikidata():
+    table = "\n|-\n! scope=\"row\" |{{flagicon|AUS}} [[2027 Tour Down Under|TDU]]\n|19–24 January<ref>1 May</ref>\n|\n|-\n" \
+            "! scope=\"row\" | [[2027 Tour of Flanders (men's race)|Flanders]]\n|4 April\n|\n|-\n! [[2027 Tour de Romandie]]\n|27 April – 2 May\n|"
+    rows = wikidata.calendar(table, 2027)
+    assert rows == [("2027 Tour Down Under", date(2027, 1, 19), date(2027, 1, 24)), ("2027 Tour of Flanders (men's race)", date(2027, 4, 4), date(2027, 4, 4)),
+                    ("2027 Tour de Romandie", date(2027, 4, 27), date(2027, 5, 2))]
+    assert wikidata.series(rows[1][0]) == "Tour of Flanders" and wikidata.series("2025 Critérium du Dauphiné") == wikidata.series("2026 Tour Auvergne-Rhône-Alpes")
+    q = lambda v: [dict(datavalue=dict(value=v))]
+    s = lambda i, **k: dict(mainsnak=dict(datavalue=dict(value=dict(id=i))), qualifiers=k)
+    assert wikidata.starters(dict(P710=[s("Q1", P1618=q("11"), P1352=q(dict(amount="+2"))), s("Q2", P1618=q("x")), dict(mainsnak={})])) == [
+        ("Q1", 11, 2), ("Q2", None, None)]
+
+
+def test_provisional_ranks_wait_until_the_race_is_over(client):
+    day = date(2026, 7, 26)
+    claims = dict(P710=[dict(mainsnak=dict(datavalue=dict(value=dict(id=f"Q{i}"))),
+                             qualifiers=dict(P1352=[dict(datavalue=dict(value=dict(amount=f"+{i}")))])) for i in range(1, 61)])
+    W = wikidata.Wikidata()
+    with db.connect() as con:
+        con.execute("INSERT INTO matches(id,source,sport,league,season,date,home,away) VALUES('c','wikidata','cykling','WorldTour','2026','2026-07-04','TEST','')")
+        con.execute("INSERT INTO races VALUES('c','Q9','TEST','TEST','etape',?,NULL)", (day.isoformat(),))
+        r = dict(id="c", end_date=day.isoformat(), new=5)
+        state = lambda: tuple(con.execute("SELECT home_goals, revision, (SELECT COUNT(rank) FROM race_riders) FROM matches JOIN races USING(id) WHERE id='c'").fetchone())
+        W.save_race(con, r, claims, day)
+        assert state() == (None, -5, 0) and W.mark(r, 5, day + timedelta(1)) != -5  # hentes igen, selv om posten er uændret
+        W.save_race(con, r, claims, day + timedelta(1))
+        assert state() == (0, 5, 60)
+
+
+def test_missing_fixture_list_never_gives_duplicates(client):
+    season = openfootball.seasons(date.today())[-1]
+    game = dict(matchID=1, matchIsFinished=False, matchResults=[], matchDateTime="2026-10-01T20:00:00", matchDateTimeUTC="2026-10-01T18:00:00Z",
+                group=dict(groupOrderID=1), team1=dict(teamName="FC TESTBY"), team2=dict(teamName="PRØVE 04"), goals=[])
+    web = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[game])))
+    L = openligadb.OpenLigaDB()
+    with db.connect() as con:
+        con.execute("INSERT INTO sources(id) VALUES('openligadb')")
+        n = con.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+    with pytest.raises(RuntimeError, match="venter"):
+        L.update(web, lambda *_: 0)
+    with db.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM matches").fetchone()[0] == n
+        with pytest.raises(ValueError, match="venter"):  # ellers ville siden blive regnet som læst
+            wikipedia.Wikipedia().save_goals(con, "", ("LaLiga", "TEST"), "1999-00")
+        # En ældre version kan have oprettet dubletten. Så flyttes vurdering og målscorere til den rigtige kamp.
+        old, new = (openfootball.football_id("Bundesliga", season, h, "PRØVE 04") for h in ("FC TESTBY", "TESTBY"))
+        for i, h in ((old, "FC TESTBY"), (new, "TESTBY")):
+            con.execute("INSERT INTO matches(id,source,sport,league,season,date,home,away) VALUES(?,?,'fodbold','Bundesliga',?,'2026-10-01',?,'PRØVE 04')", (i, "x", season, h))
+        con.execute("INSERT INTO scorers VALUES(?,'FC TESTBY','TEST A',1,1)", (old,))
+        for kind in ("auto", "bruger"):
+            con.execute("INSERT INTO predictions(created_at,kind,match_id,subject,label,market,selection,p) VALUES('x',?,?,?,'x','maal','ja',.5)",
+                        (kind, old, "fb|Bundesliga|FC TESTBY|TEST A"))
+        openfootball.merge_strays(con, "Bundesliga", season, {"TESTBY", "PRØVE 04"})
+        assert [r[0] for r in con.execute("SELECT id FROM matches WHERE league='Bundesliga' AND season=? AND away='PRØVE 04'", (season,))] == [new]
+        assert {tuple(r) for r in con.execute("SELECT match_id, subject FROM predictions WHERE label='x'")} == {(new, "fb|Bundesliga|TESTBY|TEST A")}
+        assert tuple(con.execute("SELECT match_id, team FROM scorers WHERE name='TEST A'").fetchone()) == (new, "TESTBY")
+
+
+def test_dropped_connection_is_retried(monkeypatch):
+    calls, pauses = [], []
+    monkeypatch.setattr(base.time, "sleep", pauses.append)
+
+    def answer(request):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.RemoteProtocolError("TEST")
+        return httpx.Response(429)
+    with base.Client(transport=httpx.MockTransport(answer)) as c:
+        assert c.get("https://example.test").status_code == 429
+    assert len(calls) == 3 and pauses == [2, 6]
+
+
+# ---------- Webudgaven ----------
+def test_web_answers_match_the_server(client):
+    m = next_match(client)
+    d = client.get("/api/match", params={"id": m["id"]}).json()
+    est = dict(match_id=m["id"], subject="hold", market="points:vinder", odds=[1.9, 1.9])
+    paths = ["matches?sport=nfl", "status", "backtest", "list", "favorites", "search?q=test", f"match?id={m['id']}",
+             f"player?id={d['players'][0]['player_id']}", "match?id=findes-ikke"]
+    for p in paths:
+        ok, got = web.handle(p)
+        want = client.get("/api/" + p)
+        assert ok == (want.status_code == 200)
+        if ok:
+            a, b = json.loads(got), want.json()
+            if p == "status":
+                a.pop("now"), b.pop("now")
+            assert a == b, p
+    assert json.loads(web.handle("estimate", "POST", json.dumps(est))[1]) == client.post("/api/estimate", json=est).json()
+    for bad in (dict(line=9999), dict(line="x"), dict(market="findes:ikke"), dict(odds=[1, 1])):
+        assert not web.handle("estimate", "POST", json.dumps(est | bad))[0]
+
+
+def test_own_list_survives_a_new_database(client):
+    m = next_match(client)
+    body = dict(match_id=m["id"], subject="hold", market="points:vinder", selection="home")
+    assert web.handle("list", "POST", json.dumps(body))[0]
+    web.handle("favorites", "POST", json.dumps(dict(kind="hold", key="NFL|TEST", label="TEST")))
+    mine = web.export_mine()
+    with db.connect() as con:
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("DELETE FROM predictions WHERE kind='bruger'")
+        con.execute("DELETE FROM favorites")
+        con.execute("UPDATE matches SET home_goals=30, away_goals=10 WHERE id=?", (m["id"],))
+    with db.connect() as con:
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    packed = gzip.compress(db.DB_PATH.read_bytes())
+    web.load(packed, mine)
+    web.import_mine(mine)  # samme kopi to gange giver ikke dubletter
+    got = json.loads(web.handle("list")[1])["items"]
+    assert [(i["match_id"], i["status"]) for i in got] == [(m["id"], "ramt")]
+    assert json.loads(web.handle("favorites")[1]) == [dict(kind="hold", key="NFL|TEST", label="TEST")]
+    for bad in ("", "[]", "{}", '{"app":"sportsanalytikeren","list":[{}],"favorites":[]}', '{"app":"x","list":[],"favorites":[]}'):
+        with pytest.raises(ValueError, match="ikke en kopi"):
+            web.import_mine(bad)
+
+
+def test_published_site_has_no_personal_data(client, tmp_path):
+    m = next_match(client)
+    web.handle("list", "POST", json.dumps(dict(match_id=m["id"], subject="hold", market="points:vinder", selection="home")))
+    web.handle("favorites", "POST", json.dumps(dict(kind="hold", key="HEMMELIG", label="HEMMELIG")))
+    publish.build(tmp_path / "site", with_runtime=False)
+    raw = gzip.decompress((tmp_path / "site/data/sport.db.gz").read_bytes())
+    assert b"HEMMELIG" not in raw and b"bruger" not in raw.split(b"kind='bruger'")[0][-20:]
+    (tmp_path / "x.db").write_bytes(raw)
+    con = sqlite3.connect(tmp_path / "x.db")
+    assert con.execute("SELECT COUNT(*) FROM predictions WHERE kind='bruger'").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM matches").fetchone()[0] > 0
+    assert "data-web" in (tmp_path / "site/index.html").read_text() and "__RUNTIME__" not in (tmp_path / "site/sw.js").read_text()
+    names = zipfile.ZipFile(tmp_path / "site/data/app.zip").namelist()
+    assert "app/web.py" in names and not any("sources" in n for n in names)
+    (tmp_path / "andet").mkdir()
+    (tmp_path / "andet/vigtig.txt").write_text("x")
+    with pytest.raises(SystemExit):  # sletter aldrig en fremmed mappe
+        publish.build(tmp_path / "andet", with_runtime=False)
+
+
+def test_restore_only_starts_over_when_nothing_exists(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "ny" / "x.db")
+    monkeypatch.setattr(base.time, "sleep", lambda s: None)
+    answer = [httpx.Response(404)]
+    monkeypatch.setattr(publish, "Client", lambda **k: base.Client(transport=httpx.MockTransport(lambda r: answer[0])))
+    publish.restore("https://example.test/")
+    assert not db.DB_PATH.exists()
+    answer[0] = httpx.Response(503, request=httpx.Request("GET", "https://example.test"))
+    with pytest.raises(httpx.HTTPStatusError):
+        publish.restore("https://example.test")
+    answer[0] = httpx.Response(200, content=gzip.compress(b"base"))
+    publish.restore("https://example.test")
+    assert db.DB_PATH.read_bytes() == b"base"
+
+
+def test_changed_quarterback_gives_warning(client):
+    m = next_match(client)
+    with db.connect() as con:
+        con.execute("UPDATE matches SET extra=json_set(extra,'$.home_qb_name','A','$.away_qb_name','A') WHERE league='NFL'")
+        warn = lambda: [w for w in service.estimate(con, m["id"], "hold", "points:vinder")["warnings"] if "quarterback" in w]
+        assert not warn()
+        con.execute("UPDATE matches SET extra=json_set(extra,'$.home_qb_name','B') WHERE id=?", (m["id"],))
+        assert len(warn()) == 1
+
+
+def test_old_schedule_never_overwrites_newer_result(client):
+    with db.connect() as con:
+        row = lambda src, *g: ("k1", src, "fodbold", "Bundesliga", "2099-00", "2099-01-01", None, 1, "TEST A", "TEST B", *g, "{}")
+        goals = lambda: con.execute("SELECT home_goals, away_goals FROM matches WHERE id='k1'").fetchone()[:]
+        con.execute(db.UPSERT_MATCH, row("openfootball", None, None))
+        con.execute(db.UPSERT_MATCH, row("openligadb", 2, 1))
+        con.execute(db.UPSERT_MATCH, row("openfootball", None, None))
+        assert goals() == (2, 1)
+
+
+def test_fast_bootstrap_matches_plain_ratings():
+    rnd, games = random.Random(2), []
+    for r in range(12):
+        o = TEAMS[:]
+        rnd.shuffle(o)
+        games += [dict(home=h, away=a, home_goals=rnd.randint(90, 130), away_goals=rnd.randint(90, 130), extra={}) for h, a in zip(o[::2], o[1::2])]
+    noise, prm = np.random.default_rng(1).exponential(1, (5, len(games))), teams.Params()
+    fast = teams.Ratings(games, "points", prm).bootstrap(games, "points", prm, "TEST A", "TEST B", noise)
+    for w, got in zip(noise, fast):
+        assert got == pytest.approx(teams.Ratings(games, "points", prm, w).expected("TEST A", "TEST B"))
+
+
+def test_names():
+    known = ["Real Madrid CF", "Club Atlético de Madrid", "Real Sociedad de Fútbol", "Athletic Club", "Real Betis Balompié"]
+    to = names.mapping(["Real Madrid", "Atlético Madrid", "Real Sociedad", "Athletic Bilbao", "Real Betis"], known)
+    assert list(to.values()) == known
+    with pytest.raises(ValueError):
+        names.mapping(["Ukendt Klub"], known)
+
+
+def test_openligadb():
+    m = dict(matchDateTime="2026-12-20T19:30:00", matchDateTimeUTC="2026-12-20T18:30:00Z", group=dict(groupOrderID=14),
+             team1=dict(teamName="FC Arsenal"), team2=dict(teamName="FC Liverpool"), matchIsFinished=True, matchResults=[
+                 dict(resultTypeID=1, pointsTeam1=9, pointsTeam2=9), dict(resultTypeID=2, pointsTeam1=2, pointsTeam2=1)])
+    r, = openligadb.parse([m], "2026-27", "Premier League", {"Arsenal", "Liverpool"})
+    assert r[8:12] == ("Arsenal", "Liverpool", 2, 1) and r[6] == "2026-12-20T18:30+00:00"
+    r, = openligadb.parse([m | dict(matchIsFinished=False)], "2026-27", "Premier League", {"Arsenal", "Liverpool"})
+    assert r[10:12] == (None, None)  # stillingen undervejs må ikke tælle som resultat
+
+
+def nba_page(team, rows):
+    body = "\n".join(f"|- {{{{Game-{w}}}}}\n| 1\n| {d}\n| {opp}\n| {{{{NBA game|id={i}|pf={pf}|pa={pa}}}}}\n| x" for w, d, opp, i, pf, pa in rows)
+    return f"== Game log ==\n=== Preseason ===\n|- \n| 1\n| October 5\n| Utah\n| {{{{NBA game|id=0012600028|pf=1|pa=2}}}}\n" \
+           f"=== Regular season ===\n{body}\n=== Playoffs ===\n|- \n| 1\n| April 20\n| Utah\n| {{{{NBA game|id=0042600028|pf=1|pa=2}}}}"
+
+
+def test_wikipedia_nba(client):
+    a = wikipedia.nba_games(nba_page("Boston Celtics", [
+        ("won", "December 2", "[[2026–27 Utah Jazz season|Utah]]", "", 105, 99),
+        ("won", "January 3", "@ L.A. Lakers", "-0022", 90, 110),         # omvendt rækkefølge rettes med sejrsmarkeringen
+        ("won", "[[2026 NBA Cup#Group A|December 4]]", "Chicago", "0022", 120, 100),  # pokalkamp i grundspillet
+        ("lost", "January 5", "Los Angeles", "0022", 90, 110)]), "Boston Celtics", "2026-27")  # tvetydigt hold springes over
+    assert a == {("Boston Celtics", "Utah Jazz", "2026-12-02"): [105, 99],
+                 ("Boston Celtics", "Chicago Bulls", "2026-12-04"): [120, 100],
+                 ("Los Angeles Lakers", "Boston Celtics", "2027-01-03"): [90, 110]}
+    W = wikipedia.Wikipedia()
+    save = lambda con, team, day, res: W.save_views(con, "nba", "NBA", "2098-99", team, {
+        f"n{day}": (day, None, None, "Boston Celtics", "Utah Jazz", res)})
+    with db.connect() as con:
+        rows = lambda: [tuple(r) for r in con.execute("SELECT date, home_goals, away_goals FROM matches WHERE season='2098-99'")]
+        save(con, "Boston Celtics", "2098-12-02", [105, 99])
+        assert rows() == [("2098-12-02", 105, 99)]
+        save(con, "Utah Jazz", "2098-12-02", [105, 98])
+        assert rows() == [("2098-12-02", None, None)]                    # uenige sider: intet resultat
+        save(con, "Utah Jazz", "2098-12-03", [105, 99])                   # datofejl på den ene side
+        W.reconcile(con)
+        assert rows() == [("2098-12-02", 105, 99)]
+
+
+def test_wikipedia_both_pages_claim_home(client):
+    W = wikipedia.Wikipedia()
+    with db.connect() as con:
+        for team, opp, extra in (("Boston Celtics", "Utah Jazz", 1), ("Utah Jazz", "Boston Celtics", 0)):
+            games = {f"h{team}{i}": (f"2098-11-{i + 1:02d}", None, None, team, "Miami Heat", None) for i in range(extra)}
+            games[f"x{team}"] = ("2098-12-02", None, None, team, opp, [105, 99] if extra else [99, 105])
+            W.save_views(con, "nba", "NBA", "2098-99", team, games)
+        W.reconcile(con)
+        r, = con.execute("SELECT home, away, home_goals, away_goals FROM matches WHERE date='2098-12-02'").fetchall()
+        assert tuple(r) == ("Utah Jazz", "Boston Celtics", 99, 105)  # Boston har én hjemmekamp for meget
+
+
+def test_wikipedia_football():
+    res, up = wikipedia.matrix("""{{#invoke:sports results|main|update=7 December 2026
+|name_ACH=[[AC Horsens|Horsens]] |name_AGF=[[Aarhus Gymnastikforening|AGF]]
+|match_ACH_AGF = [[2026–27 X season|2–1]]<ref>9–9</ref>
+|match_AGF_ACH =
+}}{{#invoke:sports results|main|match_AGF_ACH=5–5}}""")
+    assert res == {("Horsens", "AGF"): (2, 1), ("AGF", "Horsens"): None} and up == date(2026, 12, 7)
+    box = "{{football box collapsible\n|round = 9\n|date = 18 September 2026\n|time = 20:00 [[Central European Summer Time|CEST]]\n" \
+          "|team1 = [[Lyngby Boldklub|Lyngby]]\n|score = 0–4\n|team2 = Silkeborg\n}}"
+    b, = wikipedia.boxes(f"\n===Superliga===\n====Matches====\n{box}\n===Danish Cup===\n{box}", "Superliga")  # pokal tæller ikke
+    assert (b["home"], b["away"], b["score"], b["round"], b["kickoff"]) == ("Lyngby", "Silkeborg", (0, 4), 9, "2026-09-18T18:00+00:00")
+
+
+def test_undated_results_hide_recent_form(client):
+    with db.connect() as con:
+        seed_league(con, "Superliga", 10, 9, date.today() - timedelta(7 * 9 - 2))
+        con.execute("UPDATE matches SET extra='{\"undated\": true}' WHERE id=(SELECT id FROM matches WHERE league='Superliga' LIMIT 1)")
+        m = service.upcoming(con, league="Superliga")[0]
+        f = [x for x in service.match_detail(con, m["id"])["form"]]
+        for x in f:
+            assert (x["last5"]["n"] == 0 and x["rest_days"] is None) == bool(x["undated"])
+
+
+def test_stale_football_is_refused():
+    games = [dict(home=h, away=a, home_goals=1, away_goals=0, extra={}, date="2026-09-20")
+             for _ in range(5) for h, a in zip(TEAMS[::2], TEAMS[1::2])]
+    with pytest.raises(Unavailable):
+        teams.check(games, "goals", "TEST A", "TEST B", "2026-12-30", 120)
+
+
+def test_pages_search_and_favorites(client):
+    hits = client.get("/api/search", params={"q": "test a"}).json()
+    assert {h["kind"] for h in hits} == {"hold", "spiller"}
+    p = client.get("/api/player", params={"id": "TEST A-RB"}).json()
+    assert p["next"] and p["summary"][0][1]["n"] == 5
+    t = client.get("/api/team", params={"name": "TEST A", "league": "NFL"}).json()
+    assert t["results"] and t["players"] and t["upcoming"]
+    assert client.get("/api/team", params={"name": "findes ikke", "league": "NFL"}).status_code == 404
+    fav = dict(kind="hold", key="NFL|TEST A", label="TEST A")
+    assert client.post("/api/favorites", json=fav).json()["favorite"] and client.get("/api/favorites").json()
+    assert not client.post("/api/favorites", json=fav).json()["favorite"]
+    assert client.get("/api/status").json()["coverage"][0]["league"] == "NFL" and client.get("/api/backtest").json()["reports"]
