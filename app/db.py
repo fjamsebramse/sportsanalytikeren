@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS predictions(
   sample INTEGER, confidence TEXT, odds REAL, fair REAL, detail TEXT,
   actual TEXT, status TEXT NOT NULL DEFAULT 'afventer', settled_at TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_auto ON predictions(match_id, subject, market) WHERE kind='auto';
+CREATE TABLE IF NOT EXISTS prices(
+  match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, book TEXT NOT NULL,
+  odds REAL NOT NULL, seen TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS outcomes(
   day TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
   text TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, confidence TEXT NOT NULL,

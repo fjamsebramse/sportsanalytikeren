@@ -715,3 +715,81 @@ def test_pages_search_and_favorites(client):
     assert client.post("/api/favorites", json=fav).json()["favorite"] and client.get("/api/favorites").json()
     assert not client.post("/api/favorites", json=fav).json()["favorite"]
     assert client.get("/api/status").json()["coverage"][0]["league"] == "NFL" and client.get("/api/backtest").json()["reports"]
+
+
+# ---------- Bookmakerodds (opdigtede testdata i PropLines dokumenterede format) ----------
+def offer(book, **markets):
+    return dict(key=book, title=book, markets=[dict(key=k, outcomes=v) for k, v in markets.items()])
+
+
+def legs(*rows):
+    return [dict(zip(("name", "price", "point", "description"), r)) for r in rows]
+
+
+def test_bookmaker_odds(client, monkeypatch, tmp_path):
+    from app.sources import propline
+    monkeypatch.setenv("PROPLINE_KEY", "TESTNØGLE")
+    with db.connect() as con:
+        seed_league(con, "Superliga", 14, 12, date.today() - timedelta(7 * 12) + timedelta(2))
+        ms = [m for m in service.upcoming(con, league="Superliga")]
+        m = service.get_match(con, ms[0]["id"])
+        own = {t["key"]: t for t in service.team_markets(con, m)[0]}
+    h, a = m["home"], m["away"]
+    event = dict(home_team=h, away_team=a, commence_time=f"{m['date']}T17:00:00Z", bookmakers=[
+        offer("danskespil", h2h=legs((h, 110), ("Draw", 250), (a, 230)), totals=legs(("Over", -118, 2.5), ("Under", -105, 2.5), ("Over", 150, 3.5), ("Under", -190, 3.5)),
+              spreads=legs((h, 120, -8.5), (a, -140, 8.5))),
+        offer("bet25", h2h=legs((h, 115), ("Draw", 240), (a, 225)), totals=legs(("Over", 100, 2.25), ("Under", -120, 2.25), ("Over", -110, 2.5, h), ("Under", -110, 2.5, h))),
+        offer("unibet", h2h=legs((h, 110), ("Draw", 250)), totals=legs(("Over", -115, 2.5))),
+        offer("ukendt", h2h=legs((h, 900), ("Draw", 900), (a, 900)))])
+    live = event | dict(live=True)
+    stranger = event | dict(home_team="Real Ukendt")
+
+    class Fake:
+        calls = []
+
+        def get(self, url, headers, params):
+            self.calls.append(url)
+            assert headers == {"X-API-Key": "TESTNØGLE"} and "TESTNØGLE" not in url + str(params)
+            return httpx.Response(200 if "denmark" in url else 404, json=[event, live, stranger])
+    assert propline.SOURCE.update(Fake(), lambda *_: None)
+    with db.connect() as con:
+        service.rank(con)
+        got = {(r[2], r[3], r[4], r[5]): (r[6], r[7]) for r in service.prices(con)["items"]}
+        assert {(k[0], k[1]) for k in got} == {("goals:vinder", None), ("goals:total", 2.5), ("goals:handicap", -8.5)}
+        assert got["goals:total", 2.5, "over", "Oddset (Danske Spil)"] == (1.85, pytest.approx((1 / 1.85) / (1 / 1.85 + 1 / 1.95), abs=1e-4))
+        assert {k[3] for k in got} == {"Oddset (Danske Spil)", "Bet25"}  # ufuldstændige og ukendte bookmakere er udeladt
+        assert got["goals:handicap", -8.5, "away", "Oddset (Danske Spil)"][0] == 1.71 and own["goals:handicap"]["line"] != -8.5
+        rows = [i for i in service.outcomes(con)["items"] if i[0] == m["id"] and i[2] == "goals:handicap"]
+        assert {i[3] for i in rows} == {-8.5}  # modellen vurderer bookmakerens egen grænse
+    # Oddsene vises, men kan ikke hentes med databasen, og nøglen findes ingen steder.
+    publish.build(tmp_path / "site", with_runtime=False)
+    assert len(json.loads((tmp_path / "site/data/odds.json").read_text())["items"]) == len(got)
+    (tmp_path / "x.db").write_bytes(gzip.decompress((tmp_path / "site/data/sport.db.gz").read_bytes()))
+    con = sqlite3.connect(tmp_path / "x.db")
+    assert con.execute("SELECT COUNT(*) FROM prices").fetchone()[0] == 0
+    con.close()
+    assert not any("TESTNØGLE".encode() in f.read_bytes() for f in (tmp_path / "site").rglob("*") if f.is_file())
+
+    class Refused:
+        def get(self, *a, **k):
+            return httpx.Response(401)
+    with pytest.raises(RuntimeError, match="afviste nøglen"):
+        propline.SOURCE.update(Refused(), lambda *_: None)
+    with db.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM prices").fetchone()[0]  # et afvist opslag sletter ikke de seneste odds
+
+
+def test_bookmaker_team_names():
+    from app.sources import propline
+    italy = {"FC Internazionale Milano", "AC Milan", "AS Roma", "SSC Napoli", "SS Lazio", "Juventus", "US Lecce", "Udinese Calcio"}
+    spain = {"FC Barcelona", "RCD Espanyol de Barcelona", "Real Madrid CF", "Club Atlético de Madrid", "Athletic Club", "Real Sociedad de Fútbol", "Real Betis Balompié"}
+    germany = {"FC Bayern München", "Bayer 04 Leverkusen", "1. FC Köln", "Borussia Dortmund", "Borussia Mönchengladbach", "1. FC Union Berlin"}
+    england = {"Manchester City", "Manchester United", "Newcastle United", "Leeds United"}
+    for league, known, pairs in (
+            ("Serie A", italy, {"Inter": "FC Internazionale Milano", "Inter Milan": "FC Internazionale Milano", "AC Milan": "AC Milan", "Roma": "AS Roma", "Napoli": "SSC Napoli", "Udinese": "Udinese Calcio"}),
+            ("LaLiga", spain, {"Barcelona": "FC Barcelona", "Espanyol": "RCD Espanyol de Barcelona", "Atletico Madrid": "Club Atlético de Madrid", "Real Madrid": "Real Madrid CF", "Athletic Bilbao": "Athletic Club", "Real Sociedad": "Real Sociedad de Fútbol", "Real Betis": "Real Betis Balompié"}),
+            ("Bundesliga", germany, {"Bayern Munich": "FC Bayern München", "Bayer Leverkusen": "Bayer 04 Leverkusen", "FC Cologne": "1. FC Köln", "Union Berlin": "1. FC Union Berlin", "Borussia Monchengladbach": "Borussia Mönchengladbach"}),
+            ("Premier League", england, {"Manchester United": "Manchester United", "Leeds United": "Leeds United", "United": None}),
+            ("NFL", set(), {"San Francisco 49ers": "SF", "Los Angeles Rams": "LA", "Los Angeles Chargers": "LAC", "Ukendt": None})):
+        for name, want in pairs.items():
+            assert propline.team(name, league, known) == want, name

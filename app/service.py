@@ -14,6 +14,7 @@ LEAGUE_SOURCES = {"NFL": ["nflverse"], "NBA": ["wikipedia"], "Superliga": ["wiki
                   "Premier League": ["openligadb", "openfootball", "wikipedia"], "Bundesliga": ["openligadb", "openfootball"],
                   "LaLiga": ["wikipedia", "openfootball"], "Serie A": ["wikipedia", "openfootball"], "WorldTour": ["wikidata"]}
 SOURCE_NAME = {"nflverse": "nflverse", "openfootball": "openfootball", "openligadb": "OpenLigaDB", "wikipedia": "Wikipedia", "wikidata": "Wikidata"}
+BOOKS = {"danskespil": "Oddset (Danske Spil)", "bet25": "Bet25", "unibet": "Unibet (international)"}
 SELECTIONS = {"home": "Hjemme", "draw": "Uafgjort", "away": "Ude", "over": "Over", "under": "Under"}
 
 
@@ -646,6 +647,51 @@ def snapshot(con, days=7):
 RANK_DAYS = 14
 
 
+def priced(con, m):
+    """{(emne, marked): {grænse: {bookmaker: {udfald: odds}}}} for en kamp. Kun komplette markeder, så marginen kan fjernes."""
+    out = {}
+    names = {p["name"]: p["player_id"] for p in goal_squad(con, m)[0]} if m["sport"] == "fodbold" else {}
+    need = {"vinder": {"home", "draw", "away"} if m["sport"] == "fodbold" else {"home", "away"}, "total": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
+    for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
+        subject = r["subject"]
+        if subject.startswith("navn|"):
+            hits = [pid for n, pid in names.items() if scorers.same(subject[5:], n) or scorers.same(n, subject[5:])]
+            if len(hits) != 1:
+                continue
+            subject = hits[0]
+        out.setdefault((subject, r["market"]), {}).setdefault(r["line"], {}).setdefault(r["book"], {})[r["selection"]] = r["odds"]
+    for key, lines in list(out.items()):
+        kept = {}
+        for line, books in lines.items():
+            books = {b: o for b, o in books.items() if set(o) == need[key[1].split(":")[-1]] and (len(o) == 1 or sum(1 / x for x in o.values()) > .98)}
+            if books:
+                kept[line] = books
+        out[key] = kept
+    return {k: v for k, v in out.items() if v}
+
+
+def main_line(lines, default):
+    """Bookmakernes grænse: helst appens egen, ellers den flest har, og derefter den med mest lige odds."""
+    if default in lines:
+        return default
+    return min(lines, key=lambda x: (-len(lines[x]), min(abs(1 / list(o.values())[0] - 1 / list(o.values())[-1]) for o in lines[x].values()), abs(x or 0)))
+
+
+def prices(con):
+    """Bookmakernes odds til netop de udfald, der står på toplisten."""
+    items, shown = [], {}
+    for r in con.execute("SELECT DISTINCT match_id, subject, market, line FROM outcomes WHERE match_id IN (SELECT match_id FROM prices)"):
+        shown.setdefault(r["match_id"], []).append((r["subject"], r["market"], r["line"]))
+    for mid, rows in shown.items():
+        offers = priced(con, get_match(con, mid))
+        for subject, market, line in rows:
+            for book, odds in sorted(offers.get((subject, market), {}).get(line, {}).items()):
+                fair = devig(list(odds.values()))[1] if len(odds) > 1 else [None]
+                items += [[mid, subject, market, line, sel, BOOKS.get(book, book), o, f and round(f, 5)] for (sel, o), f in zip(odds.items(), fair)]
+    seen = con.execute("SELECT MAX(seen) FROM prices").fetchone()[0]
+    return dict(updated=seen, items=items)
+
+
 def wording(m, e, o):
     """Udfaldet i almindeligt sprog, så det kan stå alene i toplisten."""
     kind, sel, unit = e["market"].split(":")[-1], o["selection"], "mål" if m["sport"] == "fodbold" else "point"
@@ -680,7 +726,11 @@ def rank(con, days=RANK_DAYS):
                      for k, v in p["markets"].items()]
         if m["sport"] == "fodbold":
             jobs += [(p["player_id"], scorers.MARKET, .5, None) for p in goal_squad(con, m)[0]]
+        offers = priced(con, m)
         for subject, market, line, odds in jobs:
+            if (subject, market) in offers:
+                best = main_line(offers[subject, market], line)
+                line, odds = best, odds if best == line else None
             try:
                 e = estimate(con, m["id"], subject, market, line, odds)
             except Unavailable:
@@ -854,6 +904,8 @@ def update_due(con, source, now=None):
     r = con.execute("SELECT last_checked, status FROM sources WHERE id=?", (source,)).fetchone()
     if not r or not r[0]:
         return True
+    if source == "propline":  # oddsene ligger ikke i den offentliggjorte database, så de hentes ved hver opdatering
+        return now - datetime.fromisoformat(r[0]) >= timedelta(minutes=5)
     d = now.date()
     leagues = [k for k, v in LEAGUE_SOURCES.items() if source in v]
     near = con.execute(f"SELECT 1 FROM matches WHERE league IN ({','.join('?' * len(leagues))}) AND date BETWEEN ? AND ? LIMIT 1",

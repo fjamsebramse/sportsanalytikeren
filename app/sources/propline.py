@@ -1,0 +1,107 @@
+"""PropLine: aktuelle odds fra Danske Spil (Oddset), Bet25 og Unibet. Kræver en gratis nøgle i miljøvariablen PROPLINE_KEY.
+
+Vilkårene tillader, at enkelte odds vises i appen, men ikke at de udgives som datasæt. Derfor gemmes kun de nyeste
+odds, og publish.py fjerner dem fra den database, som kan hentes.
+"""
+import os
+from datetime import date, datetime, timedelta
+
+from .. import db
+from ..service import BOOKS
+from ..stats import american
+from .base import Source
+from .names import resolve
+
+API = "https://api.prop-line.com/v1/sports/"
+SPORTS = {"Superliga": "soccer_denmark_superliga", "Premier League": "soccer_epl", "LaLiga": "soccer_spain_la_liga", "Serie A": "soccer_italy_serie_a",
+          "Bundesliga": "soccer_germany_bundesliga", "A-League": "soccer_australia_aleague", "NBA": "basketball_nba", "NFL": "football_nfl"}
+NFL = dict(ARI="Arizona Cardinals", ATL="Atlanta Falcons", BAL="Baltimore Ravens", BUF="Buffalo Bills", CAR="Carolina Panthers", CHI="Chicago Bears",
+           CIN="Cincinnati Bengals", CLE="Cleveland Browns", DAL="Dallas Cowboys", DEN="Denver Broncos", DET="Detroit Lions", GB="Green Bay Packers",
+           HOU="Houston Texans", IND="Indianapolis Colts", JAX="Jacksonville Jaguars", KC="Kansas City Chiefs", LA="Los Angeles Rams", LAC="Los Angeles Chargers",
+           LV="Las Vegas Raiders", MIA="Miami Dolphins", MIN="Minnesota Vikings", NE="New England Patriots", NO="New Orleans Saints", NYG="New York Giants",
+           NYJ="New York Jets", PHI="Philadelphia Eagles", PIT="Pittsburgh Steelers", SEA="Seattle Seahawks", SF="San Francisco 49ers", TB="Tampa Bay Buccaneers",
+           TEN="Tennessee Titans", WAS="Washington Commanders")
+SHORT = {"Inter": "FC Internazionale Milano", "Inter Milan": "FC Internazionale Milano", "Bayern Munich": "FC Bayern München", "FC Cologne": "1. FC Köln", "Cologne": "1. FC Köln"}
+
+
+def team(name, league, known):
+    if league == "NFL":
+        return next((k for k, v in NFL.items() if v == name), None)
+    return SHORT[name] if SHORT.get(name) in known else resolve(name, known)
+
+
+def parse(event, league):
+    """[(emne, marked, grænse, udfald, bookmaker, odds)]. Alt, der ikke entydigt er et af appens markeder, springes over."""
+    stat, sides, out = "goals" if league not in ("NBA", "NFL") else "points", {event["home_team"]: "home", event["away_team"]: "away", "Draw": "draw"}, []
+    for b in event.get("bookmakers", []):
+        for mk in b["markets"] if b["key"] in BOOKS else []:
+            if mk.get("period"):
+                continue
+            for o in mk["outcomes"]:
+                name, who, line, price = o["name"], o.get("description"), o.get("point"), o.get("price")
+                if not price or abs(price) < 100:
+                    continue
+                odds, side = round(american(price), 2), o.get("side") or sides.get(name)
+                if odds <= 1:
+                    continue
+                if mk["key"] == "h2h" and side:
+                    out.append(("hold", f"{stat}:vinder", None, side, b["key"], odds))
+                elif mk["key"] == "totals" and line is not None and not who and name in ("Over", "Under"):
+                    out.append(("hold", f"{stat}:total", line, name.lower(), b["key"], odds))
+                elif mk["key"] == "spreads" and line is not None and side in ("home", "away"):
+                    out.append(("hold", f"{stat}:handicap", line if side == "home" else -line + 0., side, b["key"], odds))
+                elif mk["key"] == "anytime_goal_scorer" and stat == "goals" and name not in ("No", "Under") and line in (None, .5):
+                    player = who if name in ("Yes", "Over") else name
+                    if player and side is None:
+                        out.append((f"navn|{player}", "maal", .5, "over", b["key"], odds))
+    return [r for r in out if r[2] is None or r[2] * 2 == round(r[2] * 2)]  # kvarte asiatiske grænser kan modellen ikke vurdere
+
+
+def match_of(event, league, known, upcoming):
+    home, away = (team(event[k], league, known) for k in ("home_team", "away_team"))
+    day = datetime.fromisoformat(event["commence_time"]).date()
+    hits = [m for m in upcoming if (m["home"], m["away"]) == (home, away) and abs((date.fromisoformat(m["date"]) - day).days) <= 1]
+    return hits[0]["id"] if len(hits) == 1 else None
+
+
+class PropLine(Source):
+    def update(self, client, log=print):
+        head, rows, missing, failed = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], []
+        end = (date.today() + timedelta(16)).isoformat()
+        for league, sport in SPORTS.items():
+            with db.connect() as con:
+                upcoming = [dict(m) for m in con.execute("SELECT id, home, away, date, season FROM matches WHERE league=? AND home_goals IS NULL AND date BETWEEN ? AND ?",
+                                                         (league, (date.today() - timedelta(1)).isoformat(), end))]
+                known = {t for m in con.execute("SELECT home, away FROM matches WHERE league=? AND season=(SELECT MAX(season) FROM matches WHERE league=?)",
+                                                (league, league)) for t in m}
+            if not upcoming:
+                continue
+            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("" if league in ("NBA", "NFL") else ",anytime_goal_scorer"),
+                                                                        bookmakers=",".join(BOOKS)))
+            if r.status_code in (401, 403, 429):
+                raise RuntimeError(f"PropLine afviste nøglen eller kvoten er brugt (HTTP {r.status_code})")
+            if r.status_code != 200:
+                failed.append(f"{league} (HTTP {r.status_code})")
+                continue
+            for e in r.json():
+                if e.get("live") or e.get("is_outright") or not e.get("away_team"):
+                    continue
+                got = parse(e, league)
+                if not got or datetime.fromisoformat(e["commence_time"]).date().isoformat() > end:
+                    continue
+                mid = match_of(e, league, known, upcoming)
+                if mid:
+                    rows += [(mid, *x) for x in got]
+                else:
+                    missing.append(f"{e['home_team']} – {e['away_team']}")
+        if failed and not rows:
+            raise RuntimeError(f"Ingen odds hentet: {', '.join(failed)}")
+        with db.connect() as con:
+            con.execute("DELETE FROM prices")
+            con.executemany("INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?,?,?)", [(*r, db.now()) for r in rows])
+        log(f"[propline] {len(rows)} odds i {len({r[0] for r in rows})} kampe. Uden match: {missing or 'ingen'}. Fejlede: {failed or 'ingen'}")
+        return bool(rows)
+
+
+SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds må vises på hjemmesider, men ikke udgives som datasæt. Ikke open source. Gratis plan. "
+                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil), Bet25 og Unibet (international udgave) før kampstart")

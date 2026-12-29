@@ -107,6 +107,12 @@ def api_outcomes():
         return service.outcomes(con)
 
 
+@app.get("/api/prices")
+def api_prices():
+    with db.connect() as con:
+        return service.prices(con)
+
+
 @app.get("/api/match")
 def api_match(id: str):
     with db.connect() as con:

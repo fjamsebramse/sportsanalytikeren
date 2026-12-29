@@ -59,7 +59,8 @@ def refresh():
     for sid, source in SOURCES.items():
         with db.connect() as con:
             due = service.update_due(con, sid)
-        changed |= bool(due and source.run())
+        got = bool(due and source.run())
+        changed |= got and sid != "propline"  # nye odds ændrer ikke modellen
     after = counts()
     for t, n in before.items():
         if after[t] < .95 * n:
@@ -144,6 +145,7 @@ def build(out, with_runtime=True):
         con.execute("PRAGMA journal_mode=DELETE")
         con.execute("DELETE FROM predictions WHERE kind='bruger'")
         con.execute("DELETE FROM favorites")
+        con.execute("DELETE FROM prices")  # må vises, men ikke udgives som datasæt
         con.commit()
         con.execute("VACUUM")
         con.close()
@@ -151,6 +153,8 @@ def build(out, with_runtime=True):
     # Vises med det samme, mens telefonen gør beregningerne klar.
     first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest", "outcomes")}
     (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), answers=first)), "utf-8")
+    with db.connect() as con:
+        (out / "data" / "odds.json").write_text(json.dumps(service.prices(con)), "utf-8")
     print(f"[web] {out}: {sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6:.1f} MB")
 
 

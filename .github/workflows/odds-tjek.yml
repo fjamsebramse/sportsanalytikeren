@@ -1,0 +1,23 @@
+# Afprøver PropLine-nøglen uden at udgive noget. Loggen er offentlig og viser kun antal.
+name: Afprøv odds
+on:
+  push:
+    branches: [propline]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tjek:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - run: python -m app.tjek https://fjamsebramse.github.io/sportsanalytikeren
+        env:
+          PROPLINE_KEY: ${{ secrets.PROPLINE_KEY }}
