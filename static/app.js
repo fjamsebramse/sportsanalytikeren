@@ -77,6 +77,30 @@ async function sourceLine(...ids) {
   return `<p class="muted small">Kilde: ${s.map(s => `<a href="${esc(s.url)}" rel="noreferrer">${esc(s.name)}</a>, hentet ${stamp(s.last_updated)}, tjekket ${stamp(s.last_checked)}`).join(". ")}.</p>`;
 }
 
+/* ---------- Vedligeholdelse ---------- */
+const DAY = 864e5;
+async function upkeep(st) {
+  const out = [];
+  if (WEB) {
+    const last = Math.max(...st.sources.map(s => +new Date(s.last_checked || 0))), project = (await engine.start)?.project;
+    const run = project && `<a href="${esc(project.url)}/actions/workflows/opdater.yml" rel="noreferrer">Åbn opdateringen på GitHub</a>`;
+    const fresh = Date.now() - last < 30 * 36e5;
+    out.push({ok: fresh, title: "Automatisk opdatering", html: fresh ? `Data er senest tjekket ${stamp(last)}.` : `Data er ikke opdateret siden ${stamp(last)}. Tjek, om telefonen er online. ${run ? `${run}, og tryk på Enable workflow, hvis knappen er der, og derefter på Run workflow.` : ""}`});
+    if (project) {
+      const stop = +new Date(project.changed) + 60 * DAY, ok = stop - Date.now() > 14 * DAY, d = day(new Date(stop).toLocaleDateString("sv-SE"));
+      out.push({ok, title: "Tidsplan på GitHub", html: ok ? `GitHub kan stoppe tidsplanen ${d}, hvis koden ikke ændres inden. Du får besked her 14 dage før.` : `GitHub kan stoppe tidsplanen ${d}. <a href="${esc(project.url)}/edit/main/VEDLIGEHOLD.md" rel="noreferrer">Åbn logbogen</a>, skriv dagens dato på en ny linje, og tryk på Commit changes. Så udskydes det 60 dage.`});
+    }
+    const own = (await api("list")).items.length + (await api("favorites")).length, saved = +localStorage.getItem("kopi") || 0;
+    const ok = !own || Date.now() - saved < 30 * DAY;
+    out.push({ok, title: "Sikkerhedskopi", html: !own ? "Du har intet på din liste eller i favoritter endnu." : saved ? `Seneste kopi: ${stamp(saved)}.${ok ? "" : ' <a href="#/min-liste">Gem en ny kopi</a>.'}` : 'Din liste findes kun i denne browser. <a href="#/min-liste">Gem en kopi</a>.'});
+  }
+  return out.concat(st.checks.map(c => ({ok: c.ok, title: c.title, html: esc(c.text)})));
+}
+async function upkeepNote(st) {
+  const bad = (await upkeep(st)).filter(c => !c.ok);
+  return bad.length ? `<div class="note"><p><strong>Kræver din opmærksomhed: ${bad.map(c => esc(c.title.toLowerCase())).join(", ")}.</strong> <a href="#/kilder">Se, hvad du skal gøre</a></p></div>` : "";
+}
+
 /* ---------- Forside ---------- */
 const front = {sport: "", league: "", from: "", to: ""};
 async function home() {
@@ -85,7 +109,7 @@ async function home() {
     <label>Sport<select id="sport"><option value="">Alle</option><option value="nfl">NFL</option><option value="fodbold">Fodbold</option><option value="nba">NBA</option><option value="cykling">Cykling</option></select></label>
     <label>Liga<select id="league"></select></label>
     <label>Fra dato<input type="date" id="from"></label><label>Til dato<input type="date" id="to"></label>
-  </div><div id="out"></div>`;
+  </div><div id="upkeep"></div><div id="out"></div>`;
   const leagues = () => { const l = front.sport ? LEAGUES[front.sport] : Object.values(LEAGUES).flat(); if (!l.includes(front.league)) front.league = ""; $("#league").innerHTML = `<option value="">Alle</option>${l.map(x => `<option>${x}</option>`).join("")}`; $("#league").value = front.league; };
   const draw = async () => {
     const q = new URLSearchParams(Object.entries({sport: front.sport, league: front.league, date_from: front.from, date_to: front.to}).filter(([, v]) => v));
@@ -94,12 +118,12 @@ async function home() {
     const groups = {};
     for (const m of ms) (groups[localDay(m)] ||= []).push(m);
     const stale = st.coverage.filter(c => c.stale && ms.some(m => m.league === c.league)).map(c => c.league);
-    const last = Math.max(...st.sources.map(s => +new Date(s.last_checked || 0)));
-    const old = WEB && Date.now() - last > 30 * 36e5 ? `<div class="note"><p><strong>Data er ikke opdateret siden ${stamp(last)}.</strong> Den automatiske opdatering på GitHub kan være stoppet, eller telefonen er offline.</p></div>` : "";
-    const html = old + (stale.length ? `<div class="note"><p><strong>Nye resultater mangler for ${stale.join(", ")}.</strong> Kilden er bagud, så kampene kan ikke vurderes endnu. Appen prøver igen automatisk. <a href="#/kilder">Se dækning</a></p></div>` : "")
+    const html = (stale.length ? `<div class="note"><p><strong>Nye resultater mangler for ${stale.join(", ")}.</strong> Kilden er bagud, så kampene kan ikke vurderes endnu. Appen prøver igen automatisk. <a href="#/kilder">Se dækning</a></p></div>` : "")
       + `<section>${Object.entries(groups).map(([d, l]) => `<h2 class="day">${day(d, {weekday: "long", day: "numeric", month: "long", year: "numeric"})}</h2>${l.map(fixture).join("")}`).join("") || "Ingen kampe i perioden. Prøv andre datoer."}${ms.length === 150 ? '<p class="muted small">Viser de første 150 kampe. Vælg liga eller datoer for at se andre.</p>' : ""}</section>`
       + await sourceLine(...new Set(st.coverage.filter(c => ms.some(m => m.league === c.league)).flatMap(c => c.sources)));
     if ($("#out")) $("#out").innerHTML = html;
+    const note = await upkeepNote(st);  // må ikke forsinke kampene
+    if ($("#upkeep")) $("#upkeep").innerHTML = note;
   };
   leagues();
   for (const [id, key] of [["sport", "sport"], ["league", "league"], ["from", "from"], ["to", "to"]]) {
@@ -392,6 +416,7 @@ async function list() {
       a.href = URL.createObjectURL(new Blob([await engine.ask({backup: true})], {type: "application/json"}));
       a.download = `sportsanalytikeren-${new Date().toLocaleDateString("sv-SE")}.json`;
       a.click();
+      localStorage.setItem("kopi", Date.now());
       setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
     };
     $("#restore").onclick = () => $("#file").click();
@@ -408,8 +433,10 @@ async function favorites() {
   app.innerHTML = `<h1>Favoritter</h1><section>${f.map(x => `<a class="fix two" href="${esc(url(x.kind, x.key))}"><span class="k">${x.kind === "hold" ? "Hold" : "Spiller"}</span><span class="t">${esc(x.label)}</span></a>`).join("") || "Du har ingen favoritter endnu. Søg efter et hold eller en spiller for at tilføje en."}</section>`;
 }
 async function sourcesPage() {
-  const s = await api("status");
-  app.innerHTML = `<h1>Kilder</h1><p class="sub">Appen henter selv alle data fra gratis, åbne kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
+  const s = await api("status"), care = await upkeep(s), bad = care.filter(c => !c.ok).length;
+  app.innerHTML = `<h1>Status og kilder</h1><p class="sub">Appen henter selv alle data fra gratis, åbne kilder og ${WEB ? 'samler dem på GitHub flere gange i døgnet. Beregningerne sker på din telefon, og din liste, dine favoritter og dine odds forlader den ikke. <a href="data/sport.db.gz" download>Hent hele databasen</a>.' : "gemmer dem lokalt på din computer."}</p>
+  <section><h2>Vedligeholdelse</h2><p>${bad ? `<strong>${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed.</strong>` : "Alt er i orden. Du skal ikke gøre noget."}</p>
+  <ul class="checks">${care.sort((a, b) => a.ok - b.ok).map(c => `<li class="${c.ok ? "ok" : "act"}"><strong>${c.ok ? "✓ I orden" : "⚠ Gør noget"}: ${esc(c.title)}</strong><span>${c.html}</span></li>`).join("")}</ul></section>
   <section><h2>Dækning i den aktuelle sæson</h2>${table(["Liga", "Kilder", "Sæson", "Resultater", "Nyeste resultat", "Mangler", "Uden dato", "Målscorere"], s.coverage.map(c => [esc(c.league), c.sources.map(i => esc(s.sources.find(x => x.id === i)?.name || i)).join(", "), esc(c.season), num(c.played), c.latest ? day(c.latest) : NA, c.stale ? `⚠ ${num(c.missing)}` : num(c.missing), num(c.undated), c.scorers == null ? "–" : pct(c.scorers)]), 3)}
   <p class="small muted">Et resultat mangler, når kampen er spillet, men kilden ikke har det endnu, eller når to sider i Wikipedia er uenige. I Superligaen har nogle resultater ingen kendt dato, og kommende kampe uden dato vises ikke. Målscorere viser, hvor stor en del af målene der har kendt målscorer.</p></section>
   ${s.sources.map(x => `<section><h2><a href="${esc(x.url)}" rel="noreferrer">${esc(x.name)}</a></h2><dl class="kv"><dt>Indhold</dt><dd>${esc(x.description)}</dd><dt>Vilkår</dt><dd>${esc(x.terms)}</dd><dt>Seneste nye data</dt><dd>${stamp(x.last_updated)}</dd><dt>Senest tjekket</dt><dd>${stamp(x.last_checked)}</dd><dt>Status</dt><dd>${esc(x.status)}</dd></dl></section>`).join("")}

@@ -507,6 +507,36 @@ def test_restore_only_starts_over_when_nothing_exists(monkeypatch, tmp_path):
     assert db.DB_PATH.read_bytes() == b"base"
 
 
+def test_upkeep_checks(client):
+    now = datetime.now(timezone.utc)
+    with db.connect() as con:
+        state = lambda **k: {c["id"]: c["ok"] for c in service.checks(con, **k)}
+        con.execute("INSERT OR REPLACE INTO sources(id,name,status,last_ok) VALUES('wikidata','Wikidata','ok',?)", (now.isoformat(),))
+        con.execute("UPDATE sources SET status='ok', last_ok=?", (now.isoformat(),))
+        assert all(state().values())
+        con.execute("UPDATE sources SET status='fejl: TEST' WHERE id='wikidata'")
+        assert state()["kilder"]  # et kort udfald kræver ingenting
+        assert not state(now=now + timedelta(hours=25))["kilder"]
+        assert not state(now=now + timedelta(400))["saeson"]
+        con.execute("UPDATE matches SET home_goals=NULL WHERE league='NFL' AND date<?", ((now - timedelta(20)).date().isoformat(),))
+        assert not state()["resultater"]
+        m = con.execute("SELECT id FROM matches LIMIT 1").fetchone()[0]
+        con.executemany("INSERT INTO predictions(created_at,kind,match_id,subject,label,market,line,selection,p,status) VALUES('x','auto',?,'hold','x',?,1,'over',.8,?)",
+                        [(m, f"t{i}", "ramt" if i % 2 else "ikke ramt") for i in range(220)])
+        assert not state()["model"]
+
+
+def test_old_database_gets_the_new_column(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "x.db")
+    db.init()
+    with db.connect() as con:
+        con.execute("INSERT INTO sources(id,status,last_checked) VALUES('a','ok','2026-01-01'),('b','fejl','2026-01-01')")
+        con.execute("ALTER TABLE sources DROP COLUMN last_ok")
+    db.init()
+    with db.connect() as con:
+        assert [r[0] for r in con.execute("SELECT last_ok FROM sources ORDER BY id")] == ["2026-01-01", None]
+
+
 def test_changed_quarterback_gives_warning(client):
     m = next_match(client)
     with db.connect() as con:

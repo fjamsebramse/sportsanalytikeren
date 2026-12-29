@@ -35,8 +35,9 @@ Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/work
 2. Vælg *Actions → Opdater appen → Run workflow*. Første gang tager typisk 15-25 minutter.
 3. Åbn adressen under *Settings → Pages* på telefonen, og læg den på hjemmeskærmen.
 
-GitHub stopper tidsplaner i offentlige repositorier efter 60 dage uden ændringer i koden. Appen advarer, når data er over
-30 timer gamle. Vælg da *Actions → Opdater appen → Enable workflow*.
+Siden *Status* i appen tjekker selv kilder, resultater, sæsonskift, træfsikkerhed, tidsplan og sikkerhedskopi, og forsiden
+viser en besked, når noget kræver handling. GitHub kan stoppe tidsplaner efter 60 dage uden ændringer; appen siger til 14 dage
+før, og en ny linje i `VEDLIGEHOLD.md` udskyder det. Er tidsplanen stoppet, så vælg *Actions → Opdater appen → Enable workflow*.
 
 Byg den lokalt med `python -m app.cli publish site`. Den offentliggjorte database (`data/sport.db.gz`) er en samling af
 kilderne nedenfor, og hver del har fortsat sin egen licens.

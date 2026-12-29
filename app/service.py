@@ -743,7 +743,39 @@ def status(con):
         c["stale"] = c["missing"] > teams.max_missing(c["played"])
         gs = [g for (l, s, _), v in goal_data(con).games.items() if (l, s) == (c["league"], c["season"]) for g in v]
         c["scorers"] = scorers.coverage(gs) if gs else None
-    return dict(sources=out, coverage=cover, now=db.now())
+    return dict(sources=out, coverage=cover, checks=checks(con), now=db.now())
+
+
+def checks(con, now=None):
+    """Appens eget eftersyn. ok=False betyder, at brugeren bør gøre noget; korte udfald klarer appen selv."""
+    now = now or datetime.now(timezone.utc)
+    ago = lambda days: (now.date() - timedelta(days)).isoformat()
+    out = []
+    bad = [r["name"] for r in con.execute("SELECT * FROM sources") if r["id"] in SOURCE_NAME and r["status"] != "ok"
+           and (not r["last_ok"] or now - datetime.fromisoformat(r["last_ok"]) > timedelta(1))]
+    out.append(dict(id="kilder", ok=not bad, title="Kilder", text=f"Fejl i over et døgn: {', '.join(bad)}. Få koden rettet." if bad
+                    else "Alle kilder kan hentes."))
+    late, gone = [], []
+    for r in con.execute("SELECT league, MAX(date) last, SUM(date>=?) ahead FROM matches GROUP BY league ORDER BY league", (now.date().isoformat(),)):
+        season = "season=(SELECT MAX(season) FROM matches WHERE league=? AND home_goals IS NOT NULL)"
+        played, missing = con.execute(f"SELECT COUNT(home_goals), SUM(home_goals IS NULL AND date<?) FROM matches WHERE league=? AND {season}",
+                                      (ago(5), r["league"], r["league"])).fetchone()
+        if (missing or 0) > teams.max_missing(played):
+            late.append(r["league"])
+        if not r["ahead"] and r["last"] < ago(150):  # længere end nogen af ligaernes pauser uden program
+            gone.append(r["league"])
+    out.append(dict(id="resultater", ok=not late, title="Resultater", text=f"Resultater mangler efter fem dage: {', '.join(late)}." if late
+                    else "Ingen liga er mere end fem dage bagud."))
+    out.append(dict(id="saeson", ok=not gone, title="Ny sæson", text=f"Den nye sæson er ikke fundet: {', '.join(gone)}. Få koden tilpasset." if gone
+                    else "Alle ligaer er i gang eller i normal pause."))
+    record = [g for g in track_record(con) if g["settled"]]
+    off = [g for g in record if g["settled"] >= 200 and abs(g["mean_p"] - g["hit_rate"]) > .07]
+    pc = lambda v: f"{v * 100:.0f} %"
+    out.append(dict(id="model", ok=not off, title="Modellens træfsikkerhed", text="; ".join(
+        f"{g['group']}: ventede {pc(g['mean_p'])}, ramte {pc(g['hit_rate'])}" for g in off) + ". Stol mindre på disse vurderinger." if off
+        else f"{sum(g['settled'] for g in record)} vurderinger er afgjort. Der kræves mindst 200 i en gruppe, før den bedømmes."
+        if not any(g["settled"] >= 200 for g in record) else "Vurderingerne passer med udfaldene indtil nu."))
+    return out
 
 
 def update_due(con, source, now=None):

@@ -72,6 +72,9 @@ def connect():
 def init():
     with connect() as con:
         con.executescript(SCHEMA)
+        if "last_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(sources)")}:
+            con.execute("ALTER TABLE sources ADD COLUMN last_ok TEXT")
+            con.execute("UPDATE sources SET last_ok=last_checked WHERE status='ok'")
 
 
 UPSERT_MATCH = """INSERT INTO matches(id,source,sport,league,season,date,kickoff_utc,round,home,away,home_goals,

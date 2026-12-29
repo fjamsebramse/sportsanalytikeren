@@ -52,6 +52,8 @@ class Source:
             log(f"[{self.id}] {status}")
         with db.connect() as con:
             con.execute("UPDATE sources SET last_checked=?, status=? WHERE id=?", (db.now(), status, self.id))
+            if status == "ok":
+                con.execute("UPDATE sources SET last_ok=last_checked WHERE id=?", (self.id,))
             if changed:
                 con.execute("UPDATE sources SET last_updated=? WHERE id=?", (db.now(), self.id))
         return changed

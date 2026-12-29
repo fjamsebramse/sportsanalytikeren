@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import shutil
 import sqlite3
 import tarfile
@@ -110,6 +111,12 @@ class Stream:
         return out
 
 
+def project():
+    """Adresse og seneste kodeændring, når siden bygges på GitHub. Efter 60 dage uden ændringer kan tidsplanen blive stoppet."""
+    repo, changed = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("KODE_DATO")
+    return dict(url=f"https://github.com/{repo}", changed=changed) if repo and changed else None
+
+
 def build(out, with_runtime=True):
     out = Path(out)
     if out.exists() and any(out.iterdir()) and not (out / "sw.js").exists():
@@ -143,7 +150,7 @@ def build(out, with_runtime=True):
         (out / "data" / "sport.db.gz").write_bytes(gzip.compress(slim.read_bytes(), 9, mtime=0))
     # Vises med det samme, mens telefonen gør beregningerne klar.
     first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest")}
-    (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), answers=first)), "utf-8")
+    (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), answers=first)), "utf-8")
     print(f"[web] {out}: {sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6:.1f} MB")
 
 

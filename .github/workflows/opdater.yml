@@ -34,7 +34,9 @@ jobs:
         with:
           path: data/pyodide-*
           key: motor-${{ hashFiles('app/publish.py') }}
-      - run: python -m app.cli publish site "$ADRESSE"
+      - run: |
+          export KODE_DATO="$(git log -1 --format=%cI)"
+          python -m app.cli publish site "$ADRESSE"
         env:
           ADRESSE: ${{ steps.pages.outputs.base_url }}
       - uses: actions/upload-pages-artifact@v3
