@@ -730,8 +730,8 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
     from app.sources import propline
     monkeypatch.setenv("PROPLINE_KEY", "TESTNØGLE")
     with db.connect() as con:
-        seed_league(con, "Superliga", 14, 12, date.today() - timedelta(7 * 12) + timedelta(2))
-        ms = [m for m in service.upcoming(con, league="Superliga")]
+        seed_league(con, "A-League", 14, 12, date.today() - timedelta(7 * 12) + timedelta(2))
+        ms = [m for m in service.upcoming(con, league="A-League")]
         m = service.get_match(con, ms[0]["id"])
         own = {t["key"]: t for t in service.team_markets(con, m)[0]}
     h, a = m["home"], m["away"]
@@ -740,6 +740,8 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
               spreads=legs((h, 120, -8.5), (a, -140, 8.5))),
         offer("bet25", h2h=legs((h, 115), ("Draw", 240), (a, 225)), totals=legs(("Over", 100, 2.25), ("Under", -120, 2.25), ("Over", -110, 2.5, h), ("Under", -110, 2.5, h))),
         offer("unibet", h2h=legs((h, 110), ("Draw", 250)), totals=legs(("Over", -115, 2.5))),
+        dict(key="danskespil", markets=[dict(key="totals", team=h, outcomes=legs(("Over", 400, 2.5), ("Under", -600, 2.5))), dict(key="totals", team="Et andet hold", outcomes=legs(("Over", 400, 2.5), ("Under", -600, 2.5))),
+                                        dict(key="totals", period="h1", outcomes=legs(("Over", 400, 2.5), ("Under", -600, 2.5))), dict(key="totals", line_type="alternate", outcomes=legs(("Over", 300, 2.5), ("Under", -400, 2.5)))]),
         offer("ukendt", h2h=legs((h, 900), ("Draw", 900), (a, 900)))])
     live = event | dict(live=True)
     stranger = event | dict(home_team="Real Ukendt")
@@ -750,12 +752,13 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
         def get(self, url, headers, params):
             self.calls.append(url)
             assert headers == {"X-API-Key": "TESTNØGLE"} and "TESTNØGLE" not in url + str(params)
-            return httpx.Response(200 if "denmark" in url else 404, json=[event, live, stranger])
+            return httpx.Response(200 if "a_league" in url else 404, json=[event, live, stranger])
     assert propline.SOURCE.update(Fake(), lambda *_: None)
     with db.connect() as con:
         service.rank(con)
         got = {(r[2], r[3], r[4], r[5]): (r[6], r[7]) for r in service.prices(con)["items"]}
-        assert {(k[0], k[1]) for k in got} == {("goals:vinder", None), ("goals:total", 2.5), ("goals:handicap", -8.5)}
+        assert {(k[0], k[1]) for k in got} == {("goals:vinder", None), ("goals:total", 2.5), ("goals:handicap", -8.5), ("goals:hjemme", 2.5)}
+        assert got["goals:hjemme", 2.5, "over", "Oddset (Danske Spil)"][0] == 5
         assert got["goals:total", 2.5, "over", "Oddset (Danske Spil)"] == (1.85, pytest.approx((1 / 1.85) / (1 / 1.85 + 1 / 1.95), abs=1e-4))
         assert {k[3] for k in got} == {"Oddset (Danske Spil)", "Bet25"}  # ufuldstændige og ukendte bookmakere er udeladt
         assert got["goals:handicap", -8.5, "away", "Oddset (Danske Spil)"][0] == 1.71 and own["goals:handicap"]["line"] != -8.5
@@ -787,8 +790,8 @@ def test_bookmaker_team_names():
     england = {"Manchester City", "Manchester United", "Newcastle United", "Leeds United"}
     for league, known, pairs in (
             ("Serie A", italy, {"Inter": "FC Internazionale Milano", "Inter Milan": "FC Internazionale Milano", "AC Milan": "AC Milan", "Roma": "AS Roma", "Napoli": "SSC Napoli", "Udinese": "Udinese Calcio"}),
-            ("LaLiga", spain, {"Barcelona": "FC Barcelona", "Espanyol": "RCD Espanyol de Barcelona", "Atletico Madrid": "Club Atlético de Madrid", "Real Madrid": "Real Madrid CF", "Athletic Bilbao": "Athletic Club", "Real Sociedad": "Real Sociedad de Fútbol", "Real Betis": "Real Betis Balompié"}),
-            ("Bundesliga", germany, {"Bayern Munich": "FC Bayern München", "Bayer Leverkusen": "Bayer 04 Leverkusen", "FC Cologne": "1. FC Köln", "Union Berlin": "1. FC Union Berlin", "Borussia Monchengladbach": "Borussia Mönchengladbach"}),
+            ("LaLiga", spain, {"Barcelona": "FC Barcelona", "Deportivo": None, "Espanyol": "RCD Espanyol de Barcelona", "Atletico Madrid": "Club Atlético de Madrid", "Real Madrid": "Real Madrid CF", "Athletic Bilbao": "Athletic Club", "Real Sociedad": "Real Sociedad de Fútbol", "Real Betis": "Real Betis Balompié"}),
+            ("Bundesliga", germany, {"Bayern Munich": "FC Bayern München", "Bayer Leverkusen": "Bayer 04 Leverkusen", "FC Cologne": "1. FC Köln", "1. FC Cologne": "1. FC Köln", "Union Berlin": "1. FC Union Berlin", "Borussia Monchengladbach": "Borussia Mönchengladbach"}),
             ("Premier League", england, {"Manchester United": "Manchester United", "Leeds United": "Leeds United", "United": None}),
             ("NFL", set(), {"San Francisco 49ers": "SF", "Los Angeles Rams": "LA", "Los Angeles Chargers": "LAC", "Ukendt": None})):
         for name, want in pairs.items():

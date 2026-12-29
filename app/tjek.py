@@ -42,29 +42,12 @@ def kontrol(con):
     print("Målscorere hos bookmaker:", names, "genkendt:", found)
 
 
-def kilden():
-    import collections
-    import re
-    import httpx
-    with httpx.Client(timeout=60, headers={"X-API-Key": os.environ["PROPLINE_KEY"]}) as c:
-        print("fodbold:", sorted(s["key"] for s in c.get(propline.API.rstrip("/")).json() if "soccer" in s["key"]))
-        for sport in ("soccer_epl", "soccer_italy_serie_a", "soccer_australia_aleague", "basketball_nba", "football_nfl", "cycling"):
-            seen = collections.Counter()
-            for e in c.get(f"{propline.API}{sport}/odds", params=dict(markets="h2h,totals,spreads", bookmakers="danskespil,unibet,bet25")).json():
-                for b in e["bookmakers"]:
-                    for mk in b["markets"]:
-                        d = re.sub(r"[-+]?\d+(\.\d+)?", "#", mk.get("description") or "").replace(e["home_team"], "HJEMME").replace(e["away_team"], "UDE")
-                        seen[b["key"], mk["key"], d, "hold" if mk.get("team") else "", mk.get("period") or "", mk.get("line_type"), len(mk["outcomes"])] += 1
-            print(sport, *seen.most_common(28), sep="\n   ")
-
-
 def main():
     if not os.environ.get("PROPLINE_KEY"):
         print("Nøglen PROPLINE_KEY er ikke sat endnu. Intet er afprøvet.")
         return
     publish.restore(sys.argv[1])
     db.init()
-    kilden()
     if not propline.SOURCE.run():
         raise SystemExit("Ingen odds hentet. Se fejlen ovenfor")
     with db.connect() as con:

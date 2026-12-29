@@ -651,7 +651,7 @@ def priced(con, m):
     """{(emne, marked): {grænse: {bookmaker: {udfald: odds}}}} for en kamp. Kun komplette markeder, så marginen kan fjernes."""
     out = {}
     names = {p["name"]: p["player_id"] for p in goal_squad(con, m)[0]} if m["sport"] == "fodbold" else {}
-    need = {"vinder": {"home", "draw", "away"} if m["sport"] == "fodbold" else {"home", "away"}, "total": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
+    need = {"vinder": {"home", "draw", "away"} if m["sport"] == "fodbold" else {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over", "under"}, "ude": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
     for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
         subject = r["subject"]
         if subject.startswith("navn|"):
@@ -664,6 +664,9 @@ def priced(con, m):
         kept = {}
         for line, books in lines.items():
             books = {b: o for b, o in books.items() if set(o) == need[key[1].split(":")[-1]] and (len(o) == 1 or sum(1 / x for x in o.values()) > .98)}
+            chance = [dict(zip(o, devig(list(o.values()))[1])) for o in books.values() if len(o) > 1]
+            if len(chance) > 1 and max(max(c[s] for c in chance) - min(c[s] for c in chance) for s in chance[0]) > .12:
+                continue  # så uenige er bookmakere ikke; et af tallene hører til et andet marked
             if books:
                 kept[line] = books
         out[key] = kept

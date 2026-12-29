@@ -35,7 +35,7 @@ Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/work
 2. Vælg *Actions → Opdater appen → Run workflow*. Første gang tager typisk 15-25 minutter.
 3. Åbn adressen under *Settings → Pages* på telefonen, og læg den på hjemmeskærmen.
 
-Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald med bookmakerodds hos kilden (NFL: vinder, total, handicap) sammenlignes med dem.
+Fanen *Topliste* viser alle modellens udfald for de næste 14 dage fra højeste til laveste chance. Den beregnes ved hver opdatering. Udfald sammenlignes med odds fra Oddset (Danske Spil) og Unibet via PropLine (gratis nøgle i GitHub-hemmeligheden `PROPLINE_KEY`, ikke open source) og ellers fra nflverse til NFL.
 
 Siden *Status og kilder* (under *Mere*) i appen tjekker selv kilder, resultater, sæsonskift, træfsikkerhed, tidsplan og sikkerhedskopi, og forsiden
 viser en besked, når noget kræver handling. GitHub kan stoppe tidsplaner efter 60 dage uden ændringer; appen siger til 14 dage
