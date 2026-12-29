@@ -1,8 +1,6 @@
 # Afprøver PropLine-nøglen uden at udgive noget. Loggen er offentlig og viser kun antal.
 name: Afprøv odds
 on:
-  push:
-    branches: [propline]
   workflow_dispatch:
 permissions:
   contents: read
