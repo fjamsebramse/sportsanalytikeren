@@ -70,8 +70,8 @@ def refresh():
             due = service.update_due(con, sid)
         got = bool(due and source.run())
         changed |= got and sid != "propline"  # nye odds ændrer ikke modellen
-        if due and sid == "propline":
-            players()
+    if "propline" in SOURCES:
+        players()
     after = counts()
     for t, n in before.items():
         if after[t] < .95 * n:
