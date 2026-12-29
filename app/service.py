@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 
 from . import cycling, db, players, scorers, teams
-from .stats import Unavailable, american, confidence, devig
+from .stats import Unavailable, american, confidence, careful, devig
 
 _cache = {}
 LEAGUE_SOURCES = {"NFL": ["nflverse"], "NBA": ["wikipedia"], "Superliga": ["wikipedia"], "A-League": ["wikipedia"],
@@ -15,6 +15,34 @@ LEAGUE_SOURCES = {"NFL": ["nflverse"], "NBA": ["wikipedia"], "Superliga": ["wiki
                   "LaLiga": ["wikipedia", "openfootball"], "Serie A": ["wikipedia", "openfootball"], "WorldTour": ["wikidata"]}
 SOURCE_NAME = {"nflverse": "nflverse", "openfootball": "openfootball", "openligadb": "OpenLigaDB", "wikipedia": "Wikipedia", "wikidata": "Wikidata", "propline": "PropLine"}
 BOOKS = {"danskespil": "Oddset (Danske Spil)", "bet25": "Bet25", "unibet": "Unibet (international)"}
+# Bruges kun til at beregne markedets chance. Pinnacle skal altid være med, da den har lav margin og tåler store indsatser.
+MARKET = ("pinnacle", "matchbook", "betfair_ex", "sxbet", "novig", "betonlineag", "draftkings", "fanduel", "bovada", "heritage", "dafabet", "sbobet")
+NEED = {"vinder": {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over", "under"}, "ude": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
+
+
+def needed(m, market):
+    kind = market.split(":")[-1]
+    return NEED[kind] | {"draw"} if kind == "vinder" and m["sport"] == "fodbold" else NEED[kind]
+
+
+def market_chances(con, m):
+    """{(emne, marked, grænse): ({udfald: chance}, antal bookmakere)}. Chancen er den laveste af Pinnacles og de øvriges median."""
+    raw, out = {}, {}
+    for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
+        if r["book"] in MARKET:
+            raw.setdefault((r["subject"], r["market"], r["line"]), {}).setdefault(r["book"], {})[r["selection"]] = r["odds"]
+    for key, books in raw.items():
+        fair = {}
+        for b, o in books.items():
+            if set(o) == needed(m, key[1]) and len(o) > 1 and .985 < sum(1 / x for x in o.values()) < 1.1:  # større margin: for lidt omsætning
+                fair[b] = dict(zip(o, careful(list(o.values()))))
+        sharp = fair.pop("pinnacle", None)
+        if not sharp or len(fair) < 2:
+            continue
+        chance = {s: min(p, float(np.median([f[s] for f in fair.values()]))) for s, p in sharp.items()}
+        if sum(chance.values()) > .9:  # ellers er de for uenige til at sige noget
+            out[key] = chance, len(fair) + 1
+    return out
 SELECTIONS = {"home": "Hjemme", "draw": "Uafgjort", "away": "Ude", "over": "Over", "under": "Under"}
 
 
@@ -661,9 +689,10 @@ def priced(con, m):
     """{(emne, marked): {grænse: {bookmaker: {udfald: odds}}}} for en kamp. Kun komplette markeder, så marginen kan fjernes."""
     out = {}
     names = {p["name"]: p["player_id"] for p in goal_squad(con, m)[0]} if m["sport"] == "fodbold" else {}
-    need = {"vinder": {"home", "draw", "away"} if m["sport"] == "fodbold" else {"home", "away"}, "total": {"over", "under"}, "hjemme": {"over", "under"}, "ude": {"over", "under"}, "handicap": {"home", "away"}, "maal": {"over"}}
     for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
         subject = r["subject"]
+        if r["book"] not in BOOKS:
+            continue
         if subject.startswith("navn|"):
             hits = [pid for n, pid in names.items() if scorers.same(subject[5:], n) or scorers.same(n, subject[5:])]
             if len(hits) != 1:
@@ -673,7 +702,7 @@ def priced(con, m):
     for key, lines in list(out.items()):
         kept = {}
         for line, books in lines.items():
-            books = {b: o for b, o in books.items() if set(o) == need[key[1].split(":")[-1]] and (len(o) == 1 or sum(1 / x for x in o.values()) > .98)}
+            books = {b: o for b, o in books.items() if set(o) == needed(m, key[1]) and (len(o) == 1 or sum(1 / x for x in o.values()) > .98)}
             chance = [dict(zip(o, devig(list(o.values()))[1])) for o in books.values() if len(o) > 1]
             if len(chance) > 1 and max(max(c[s] for c in chance) - min(c[s] for c in chance) for s in chance[0]) > .12:
                 continue  # så uenige er bookmakere ikke; et af tallene hører til et andet marked
@@ -693,17 +722,21 @@ def main_line(lines, default):
 
 def prices(con):
     """Bookmakernes odds til netop de udfald, der står på toplisten."""
-    items, shown = [], {}
+    items, shown, market_items = [], {}, []
     for r in con.execute("SELECT DISTINCT match_id, subject, market, line FROM outcomes WHERE match_id IN (SELECT match_id FROM prices)"):
         shown.setdefault(r["match_id"], []).append((r["subject"], r["market"], r["line"]))
     for mid, rows in shown.items():
-        offers = priced(con, get_match(con, mid))
+        m = get_match(con, mid)
+        offers, sure = priced(con, m), market_chances(con, m)
         for subject, market, line in rows:
+            if (subject, market, line) in sure:
+                chance, n = sure[subject, market, line]
+                market_items += [[mid, subject, market, line, s, round(p, 5), n] for s, p in chance.items()]
             for book, odds in sorted(offers.get((subject, market), {}).get(line, {}).items()):
                 fair = devig(list(odds.values()))[1] if len(odds) > 1 else [None]
                 items += [[mid, subject, market, line, sel, BOOKS.get(book, book), o, f and round(f, 5)] for (sel, o), f in zip(odds.items(), fair)]
     seen = con.execute("SELECT MAX(seen) FROM prices").fetchone()[0]
-    return dict(updated=seen, items=items)
+    return dict(updated=seen, items=items, market=market_items)
 
 
 def wording(m, e, o):
@@ -740,11 +773,17 @@ def rank(con, days=RANK_DAYS):
                      for k, v in p["markets"].items()]
         if m["sport"] == "fodbold":
             jobs += [(p["player_id"], scorers.MARKET, .5, None) for p in goal_squad(con, m)[0]]
-        offers = priced(con, m)
-        for subject, market, line, odds in jobs:
-            if (subject, market) in offers:
-                best = main_line(offers[subject, market], line)
-                line, odds = best, odds if best == line else None
+        offers, sure, extra = priced(con, m), market_chances(con, m), []
+        for (subject, market), lines in offers.items():  # andre grænser kommer kun med, når der er værdi
+            for line, books in lines.items():
+                chance, n = sure.get((subject, market, line), ({}, 0))
+                if any(units(max(o[s] for o in books.values()), p, n) > 1 for s, p in chance.items()):
+                    extra.append((subject, market, line, None))
+        jobs, done = [(s, k, main_line(offers[s, k], ln), o if main_line(offers[s, k], ln) == ln else None) if (s, k) in offers else (s, k, ln, o) for s, k, ln, o in jobs], set()
+        for subject, market, line, odds in jobs + extra:
+            if (subject, market, line) in done:
+                continue
+            done.add((subject, market, line))
             try:
                 e = estimate(con, m["id"], subject, market, line, odds)
             except Unavailable:
@@ -764,18 +803,18 @@ def outcomes(con):
                 items=[[r[k] for k in ("match_id", "subject", "market", "line", "selection", "text", "p", "lo", "hi", "confidence", "odds", "fair")] for r in rows])
 
 
-def units(p, confidence, odds, fair):
+def units(odds, chance, books):
     """1-5 units efter en halv Kelly-indsats, hvor 1 unit er 1 % af spillebeløbet. Samme regler som units() i app.js.
-    Chancen er midt mellem modellens og bookmakerens, fordi bookmakeren har ramt bedst i test."""
-    if odds and fair and (abs(p - fair) > .15 or p > 1.5 * fair) or confidence == "lav":
+    Chancen er markedets. Modellen tæller ikke med, fordi den ikke har slået bookmakerne i test."""
+    if not odds or not chance:
         return 1
-    if not odds or not fair:
-        return 2 if p >= .6 and (not odds or p * odds > 1) else 1
-    k = 50 * ((p + fair) / 2 * odds - 1) / (odds - 1)
-    return max(1, min(5 if confidence == "høj" else 4, math.floor(k + .5)))
+    value = chance * odds - 1
+    if value < .01 or value > .15:  # over 15 % er næsten altid en fejl eller et forældet odds
+        return 1
+    return max(1, min(5 if books >= 6 else 4 if books >= 4 else 3, math.floor(50 * value / max(odds - 1, .5) + .5)))
 
 
-TIP = 3  # fra så mange units er et udfald et forslag
+TIP = 2  # fra så mange units er et udfald et forslag. Markedet giver sjældent mere
 
 
 def log_units(con):
@@ -784,9 +823,9 @@ def log_units(con):
     books, seen = {}, prices(con)
     if not seen["updated"] or datetime.now(timezone.utc) - datetime.fromisoformat(seen["updated"]) > timedelta(1):
         return 0
-    for *key, book, odds, fair in seen["items"]:
-        if fair:
-            books.setdefault(tuple(key), []).append((odds, fair, book))
+    for *key, book, odds, _ in seen["items"]:
+        books.setdefault(tuple(key), []).append((odds, book))
+    sure = {tuple(key): (p, n) for *key, p, n in seen["market"]}
     ms = {m["id"]: m for m in upcoming(con)}
     rows, tips = [], []
     for r in con.execute("SELECT * FROM outcomes"):
@@ -794,17 +833,19 @@ def log_units(con):
         # Uden kendt starttid gemmes kun kampe fra i morgen, så intet gemmes efter kampstart.
         if key not in books or not m or (m["kickoff_utc"][:16] <= db.now()[:16] if m["kickoff_utc"] else m["date"] <= today()):
             continue
-        (odds, _, book), fair = max(books[key], key=lambda x: x[0]), sum(x[1] for x in books[key]) / len(books[key])
-        n = units(r["p"], r["confidence"], odds, fair)
-        con.execute("UPDATE tips SET last_odds=? WHERE match_id=? AND subject=? AND market=? AND line IS ? AND selection=? AND status='afventer'", (odds, *key))
+        con.execute("UPDATE tips SET last_odds=? WHERE match_id=? AND subject=? AND market=? AND line IS ? AND selection=? AND status='afventer'", (max(books[key])[0], *key))
+        if key not in sure:
+            continue
+        (odds, book), (chance, count) = max(books[key]), sure[key]
+        n = units(odds, chance, count)
         if n >= TIP:
-            tips.append((db.now(), *key, r["text"], n, round(r["p"], 4), odds, book, odds))
-        rows.append((*key, n, round(r["p"], 3), max(.05, round(20 / odds) / 20)))
+            tips.append((db.now(), *key, r["text"], n, round(chance, 4), odds, book, odds, "marked", chance * odds))
+        rows.append((*key, n, round(chance, 3), max(.05, round(20 / odds) / 20), "marked"))
     con.executemany("DELETE FROM unit_log WHERE status='afventer' AND match_id=?", {(r[0],) for r in rows})
-    con.executemany("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need) VALUES(?,?,?,?,?,?,?,?)", rows)
+    con.executemany("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need,method) VALUES(?,?,?,?,?,?,?,?,?)", rows)
     # Kun ét forslag pr. marked i en kamp. Det første står fast, også hvis units eller odds ændrer sig.
-    con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", sorted(tips, key=lambda t: -t[7]))
+    con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [t[:-1] for t in sorted(tips, key=lambda t: (-t[7], -t[-1]))])
     return len(rows)
 
 
@@ -825,7 +866,10 @@ def history(con):
     kinds = {"vinder": "Vinder", "total": "Samlet antal mål eller point", "handicap": "Handicap", "hjemme": "Et holds mål eller point", "ude": "Et holds mål eller point"}
     by_units = lambda r: f"{r['units']} units"
     split = lambda f: [dict(name=k, **tip_sum([r for r in items if f(r) == k])) for k in sorted({f(r) for r in items}, reverse=f is by_units)]
-    return dict(least=TIP, items=items, total=tip_sum(items), groups=[
+    shown, items = items, [r for r in items if r["method"] == "marked"]
+    old = [r for r in shown if r["method"] != "marked"]
+    return dict(least=TIP, items=shown, total=tip_sum(items), old=len(old), groups=([dict(title="Metode", rows=[
+        dict(name="Ny: mod markedet", **tip_sum(items)), dict(name="Gammel: modellen", **tip_sum(old))])] if old else []) + [
         dict(title="Units", rows=split(by_units)), dict(title="Sport", rows=split(lambda r: dict(fodbold="Fodbold", nba="NBA", nfl="NFL").get(r["sport"], r["sport"]))),
         dict(title="Type spil", rows=split(lambda r: kinds.get(r["market"].split(":")[-1], "Spillere")))])
 
@@ -835,7 +879,7 @@ def unit_record(con):
     return [dict(r) for r in con.execute(
         "SELECT units, COUNT(*) saved, SUM(status IN ('ramt','ikke ramt')) settled, AVG(CASE WHEN status='ramt' THEN 1.0 WHEN status='ikke ramt' THEN 0.0 END) hit_rate, "
         "AVG(CASE WHEN status IN ('ramt','ikke ramt') THEN p END) mean_p, AVG(CASE WHEN status IN ('ramt','ikke ramt') THEN need END) need "
-        "FROM unit_log GROUP BY units ORDER BY units DESC")]
+        "FROM unit_log WHERE method='marked' GROUP BY units ORDER BY units DESC")]
 
 
 def track_record(con):

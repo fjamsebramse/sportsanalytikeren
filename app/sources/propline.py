@@ -4,14 +4,15 @@ Vilkårene tillader, at enkelte odds vises i appen, men ikke at de udgives som d
 odds, og publish.py fjerner dem fra den database, som kan hentes.
 """
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from .. import db
-from ..service import BOOKS
+from ..service import BOOKS, MARKET
 from ..stats import american
 from .base import Source
 from .names import resolve
 
+MAX_AGE = 45  # minutter. Gamle odds kan ligne værdi, som ikke findes mere
 API = "https://api.prop-line.com/v1/sports/"
 SPORTS = {"Premier League": "soccer_epl", "LaLiga": "soccer_la_liga", "Serie A": "soccer_serie_a", "Bundesliga": "soccer_bundesliga", "A-League": "soccer_a_league", "NBA": "basketball_nba", "NFL": "football_nfl"}
 NFL = dict(ARI="Arizona Cardinals", ATL="Atlanta Falcons", BAL="Baltimore Ravens", BUF="Buffalo Bills", CAR="Carolina Panthers", CHI="Chicago Bears",
@@ -34,8 +35,8 @@ def parse(event, league, known=()):
     """[(emne, marked, grænse, udfald, bookmaker, odds)]. Alt, der ikke entydigt er et af appens markeder, springes over."""
     stat, sides, out = "goals" if league not in ("NBA", "NFL") else "points", {event["home_team"]: "home", event["away_team"]: "away", "Draw": "draw"}, []
     for b in event.get("bookmakers", []):
-        for mk in sorted(b["markets"], key=lambda x: x.get("line_type") != "main") if b["key"] in BOOKS else []:
-            if mk.get("period"):
+        for mk in sorted(b["markets"], key=lambda x: x.get("line_type") != "main") if b["key"] in BOOKS or b["key"] in MARKET else []:
+            if mk.get("period") or mk.get("suspended_at") or old(b, mk):
                 continue
             total = "total"
             if mk.get("team"):  # holdets egne mål eller point, ikke kampens
@@ -66,6 +67,11 @@ def parse(event, league, known=()):
     return [r for r in first.values() if r[2] is None or r[2] * 2 == round(r[2] * 2)]  # kvarte asiatiske grænser kan modellen ikke vurdere
 
 
+def old(b, mk):
+    seen = mk.get("last_update") or b.get("last_update")
+    return bool(seen) and datetime.now(timezone.utc) - datetime.fromisoformat(seen) > timedelta(minutes=MAX_AGE)
+
+
 def match_of(event, league, known, upcoming):
     home, away = (team(event[k], league, known) for k in ("home_team", "away_team"))
     slack = 1 if league in ("NBA", "NFL") else 4  # fodboldhold mødes kun én gang på hver bane i perioden, og datoen kan være foreløbig
@@ -87,7 +93,7 @@ class PropLine(Source):
             if not upcoming:
                 continue
             r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads" + ("" if league in ("NBA", "NFL") else ",anytime_goal_scorer"),
-                                                                        bookmakers=",".join(BOOKS)))
+                                                                        bookmakers=",".join([*BOOKS, *MARKET])))
             if r.status_code in (401, 403, 429):
                 raise RuntimeError(f"PropLine afviste nøglen eller kvoten er brugt (HTTP {r.status_code})")
             if r.status_code != 200:
@@ -114,4 +120,4 @@ class PropLine(Source):
 
 
 SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds må vises på hjemmesider, men ikke udgives som datasæt. Ikke open source. Gratis plan. "
-                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Superligaen er ikke med")
+                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med")

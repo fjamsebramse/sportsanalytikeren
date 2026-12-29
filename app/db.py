@@ -53,12 +53,12 @@ CREATE TABLE IF NOT EXISTS outcomes(
   odds REAL, fair REAL);
 CREATE TABLE IF NOT EXISTS unit_log(
   match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
-  units INTEGER NOT NULL, p REAL NOT NULL, need REAL NOT NULL, status TEXT NOT NULL DEFAULT 'afventer');
+  units INTEGER NOT NULL, p REAL NOT NULL, need REAL NOT NULL, status TEXT NOT NULL DEFAULT 'afventer', method TEXT NOT NULL DEFAULT 'model');
 CREATE INDEX IF NOT EXISTS ix_unit_log ON unit_log(match_id);
 CREATE TABLE IF NOT EXISTS tips(
   created_at TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
   text TEXT NOT NULL, units INTEGER NOT NULL, p REAL NOT NULL, odds REAL NOT NULL, book TEXT NOT NULL, last_odds REAL NOT NULL,
-  status TEXT NOT NULL DEFAULT 'afventer', actual TEXT, PRIMARY KEY(match_id, subject, market));
+  status TEXT NOT NULL DEFAULT 'afventer', actual TEXT, method TEXT NOT NULL DEFAULT 'model', PRIMARY KEY(match_id, subject, market, method));
 CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
 CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
 """
@@ -86,7 +86,14 @@ def connect():
 
 def init():
     with connect() as con:
+        if "method" not in {r["name"] for r in con.execute("PRAGMA table_info(tips)")} and con.execute("SELECT 1 FROM sqlite_master WHERE name='tips'").fetchone():
+            con.execute("ALTER TABLE tips RENAME TO tips_old")  # den nye metode må gerne have et forslag i samme marked som den gamle
         con.executescript(SCHEMA)
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='tips_old'").fetchone():
+            con.execute("INSERT OR IGNORE INTO tips SELECT *, 'model' FROM tips_old")
+            con.execute("DROP TABLE tips_old")
+        if "method" not in {r["name"] for r in con.execute("PRAGMA table_info(unit_log)")}:
+            con.execute("ALTER TABLE unit_log ADD COLUMN method TEXT NOT NULL DEFAULT 'model'")
         if "fair" not in {r["name"] for r in con.execute("PRAGMA table_info(outcomes)")}:
             con.execute("ALTER TABLE outcomes ADD COLUMN odds REAL")
             con.execute("ALTER TABLE outcomes ADD COLUMN fair REAL")

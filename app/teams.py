@@ -5,7 +5,7 @@ modstandernes styrke og trukket mod gennemsnittet (k kampe). Fodbold: (over)spre
 NFL: normalfordelt pointforskel og pointsum.
 """
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 
 import numpy as np
@@ -22,6 +22,8 @@ class Params:
     half_life: float = 30  # kampe
     sd_margin: float = 13
     sd_total: float = 13
+    margin: float = 1      # udslag på holdenes forskel. Over 1: modellen var for forsigtig med favoritter
+    level: float = 1       # udslag på kampens sum. Under 1: modellen var for skråsikker om antal mål eller point
 
 
 def value(m, stat):
@@ -33,11 +35,18 @@ def max_missing(played):
     return max(10, .08 * played)
 
 
+def adjust(mh, ma, avg, hf, af, prm):
+    """Justér forskel og sum i forhold til en kamp mellem to gennemsnitlige hold."""
+    total, diff = avg * (hf + af), avg * (hf - af)
+    t, d = total + prm.level * (mh + ma - total), diff + prm.margin * (mh - ma - diff)
+    return np.maximum((t + d) / 2, .1 * avg), np.maximum((t - d) / 2, .1 * avg)
+
+
 class Ratings:
     def __init__(self, games, stat, params, noise=None):
         """games: spillede kampe i sæsonen før den vurderede dato, ældste først."""
         g = [(m["home"], m["away"], *value(m, stat)) for m in games if value(m, stat) is not None]
-        self.n = {}
+        self.n, self.prm = {}, params
         for h, a, *_ in g:
             for t in (h, a):
                 self.n[t] = self.n.get(t, 0) + 1
@@ -84,11 +93,13 @@ class Ratings:
             att = up_att / ((wh * dfn[:, A]) @ IH + (wa * dfn[:, H]) @ IA + k)
             dfn = up_dfn / ((wh * att[:, H]) @ IA + (wa * att[:, A]) @ IH + k)
         h, a = self.names[home], self.names[away]
-        return zip(avg[:, 0] * hf[:, 0] * att[:, h] * dfn[:, a], avg[:, 0] * af[:, 0] * att[:, a] * dfn[:, h])
+        avg, hf, af = avg[:, 0], hf[:, 0], af[:, 0]
+        return zip(*adjust(avg * hf * att[:, h] * dfn[:, a], avg * af * att[:, a] * dfn[:, h], avg, hf, af, params))
 
     def expected(self, home, away):
         h, a = self.names[home], self.names[away]
-        return (self.avg * self.hf * self.att[h] * self.dfn[a], self.avg * self.af * self.att[a] * self.dfn[h])
+        mh, ma = adjust(self.avg * self.hf * self.att[h] * self.dfn[a], self.avg * self.af * self.att[a] * self.dfn[h], self.avg, self.hf, self.af, self.prm)
+        return float(mh), float(ma)
 
 
 def cdf(z):
@@ -159,10 +170,14 @@ def backtest(leagues, stat, tune_seasons, test_seasons, min_games=5):
         return float(((d[:, :2] ** 2) / np.maximum(d[:, 2:], .1)).mean())
     best = min((Params(k=k, half_life=h) for k in (2, 4, 7, 12) for h in (12, 40)),
                key=lambda p: loss(run(p, tune_seasons)))
+    # Hældningen mellem forventet og faktisk forskel og sum på den ældste sæson. 1 betyder, at udslagene allerede passer.
+    t = np.array([(h - a, mh - ma, h + a, mh + ma) for m, mh, ma, _, _ in run(best, tune_seasons) for h, a in [value(m, stat)]])
+    slope = lambda y, x: float(np.cov(x, y)[0, 1] / max(np.var(x, ddof=1), 1e-9))
+    best = replace(best, margin=float(np.clip(slope(t[:, 0], t[:, 1]), .7, 1.5)), level=float(np.clip(slope(t[:, 2], t[:, 3]), 0, 1.2)))
     if stat == "points":
         t = [(*value(m, stat), mh, ma) for m, mh, ma, _, _ in run(best, tune_seasons)]
-        best = Params(best.k, best.half_life, float(np.sqrt(np.mean([(h - a - mh + ma) ** 2 for h, a, mh, ma in t]))),
-                      float(np.sqrt(np.mean([(h + a - mh - ma) ** 2 for h, a, mh, ma in t]))))
+        best = replace(best, sd_margin=float(np.sqrt(np.mean([(h - a - mh + ma) ** 2 for h, a, mh, ma in t]))),
+                       sd_total=float(np.sqrt(np.mean([(h + a - mh - ma) ** 2 for h, a, mh, ma in t]))))
     res = run(best, test_seasons)
     ids, reports = [r[0]["id"] for r in res], {}
     group = GROUP[res[0][0]["sport"]]

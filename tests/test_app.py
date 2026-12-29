@@ -741,6 +741,8 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
     event = dict(home_team=h, away_team=a, commence_time=f"{m['date']}T17:00:00Z", bookmakers=[
         offer("danskespil", h2h=legs((h, 110), ("Draw", 250), (a, 230)), totals=legs(("Over", -118, 2.5), ("Under", -105, 2.5), ("Over", 150, 3.5), ("Under", -190, 3.5)),
               spreads=legs((h, 120, -8.5), (a, -140, 8.5))),
+        *(offer(b, h2h=legs((h, 105), ("Draw", 240), (a, 215))) for b in ("pinnacle", "matchbook", "novig")),
+        dict(key="unibet", markets=[dict(key="totals", last_update="2020-01-01T00:00:00Z", outcomes=legs(("Over", 900, 2.5), ("Under", 900, 2.5)))]),
         offer("bet25", h2h=legs((h, 115), ("Draw", 240), (a, 225)), totals=legs(("Over", 100, 2.25), ("Under", -120, 2.25), ("Over", -110, 2.5, h), ("Under", -110, 2.5, h))),
         offer("unibet", h2h=legs((h, 110), ("Draw", 250)), totals=legs(("Over", -115, 2.5))),
         dict(key="danskespil", markets=[dict(key="totals", team=h, outcomes=legs(("Over", 400, 2.5), ("Under", -600, 2.5))), dict(key="totals", team="Et andet hold", outcomes=legs(("Over", 400, 2.5), ("Under", -600, 2.5))),
@@ -761,6 +763,7 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
         service.rank(con)
         got = {(r[2], r[3], r[4], r[5]): (r[6], r[7]) for r in service.prices(con)["items"]}
         assert {(k[0], k[1]) for k in got} == {("goals:vinder", None), ("goals:total", 2.5), ("goals:handicap", -8.5), ("goals:hjemme", 2.5)}
+        assert {r[4]: r[6] for r in service.prices(con)["market"]} == {"home": 3, "draw": 3, "away": 3}
         assert got["goals:hjemme", 2.5, "over", "Oddset (Danske Spil)"][0] == 5
         assert got["goals:total", 2.5, "over", "Oddset (Danske Spil)"] == (1.85, pytest.approx((1 / 1.85) / (1 / 1.85 + 1 / 1.95), abs=1e-4))
         assert {k[3] for k in got} == {"Oddset (Danske Spil)", "Bet25"}  # ufuldstændige og ukendte bookmakere er udeladt
@@ -808,22 +811,36 @@ def test_half_lines_and_propline_status():
     assert "propline" in service.SOURCE_NAME  # ellers vises kilden og fejl i den ikke
 
 
-UNIT_CASES = [(.71, "høj", 1.69, .57, 5), (.71, "middel", 1.69, .57, 4), (.71, "lav", 1.69, .57, 1), (.14, "høj", 15., .07, 1), (.12, "høj", 11., .085, 1),
-              (.8, "høj", 1.09, .89, 1), (.9, "høj", 1.5, .6, 1), (.65, "høj", None, None, 2), (.5, "høj", None, None, 1), (.62, "høj", 1.9, None, 2),
-              (.62, "høj", 1.3, None, 1), (.55, "høj", 1.95, .5, 1), (.57, "høj", 2., .49, 3), (.55, "høj", 2., .49, 2)]
+UNIT_CASES = [(2., .5, 9, 1), (2., .504, 9, 1), (2., .52, 9, 2), (2., .53, 9, 3), (2., .54, 9, 4), (2., .56, 9, 5), (2., .56, 5, 4), (2., .56, 3, 3), (2., .6, 9, 1),
+              (15., .075, 9, 1), (1.2, .86, 9, 3), (None, .5, 9, 1), (2., None, 0, 1)]
 
 
 def test_units():
-    for p, conf, odds, fair, want in UNIT_CASES:
-        got = service.units(p, conf, odds, fair)
-        assert 1 <= got <= 5 and got == want, (p, conf, odds, fair, got)
+    for odds, chance, books, want in UNIT_CASES:
+        assert service.units(odds, chance, books) == want, (odds, chance, books, service.units(odds, chance, books))
+
+
+def test_market_chance_is_careful(client):
+    from app.stats import careful, devig
+    assert careful([1.05, 15.])[1] < devig([1.05, 15.])[1][1] and sum(careful([1.9, 1.9])) == pytest.approx(1)
+    with db.connect() as con:
+        m = service.get_match(con, con.execute("SELECT id FROM matches WHERE sport='nfl' LIMIT 1").fetchone()[0])
+        put = lambda book, a, b: con.executemany("INSERT INTO prices VALUES(?,'hold','points:vinder',NULL,?,?,?,?)", [(m["id"], s, book, o, db.now()) for s, o in (("home", a), ("away", b))])
+        con.execute("DELETE FROM prices")
+        put("draftkings", 1.8, 2.1), put("bovada", 1.8, 2.1), put("danskespil", 2.2, 1.7)
+        assert service.market_chances(con, m) == {}  # Pinnacle mangler
+        put("pinnacle", 1.9, 1.98)
+        chance, n = service.market_chances(con, m)["hold", "points:vinder", None]
+        assert n == 3 and chance["home"] == pytest.approx(careful([1.9, 1.98])[0]) and chance["away"] == pytest.approx(careful([1.8, 2.1])[1])  # laveste af de to
+        assert set(service.priced(con, m)["hold", "points:vinder"][None]) == {"danskespil"}  # referencerne vises ikke som tilbud
+        con.execute("DELETE FROM prices")
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="kræver node")
 def test_units_same_in_browser():
     code = (Path(__file__).parent.parent / "static" / "app.js").read_text("utf-8")
     fn = code[code.index("const units = "):code.index("const stake = ")]
-    grid = [(p / 50, c, o, f and f / 50) for p in range(1, 50, 3) for c in ("lav", "middel", "høj") for o in (None, 1.05, 1.69, 2.04, 5., 15.) for f in (None, 5, 20, 29, 40)]
+    grid = [(o, q and q / 100, b) for q in (None, *range(2, 100, 3)) for b in (3, 4, 5, 6, 12) for o in (None, 1.05, 1.2, 1.69, 2.04, 5., 15.)]
     run = subprocess.run(["node", "-e", fn + f"console.log(JSON.stringify({json.dumps(grid)}.map(x => units(...x).n)))"], capture_output=True, text=True, check=True)
     assert json.loads(run.stdout) == [service.units(*g) for g in grid]
 
@@ -832,7 +849,7 @@ def test_unit_log_is_settled_without_storing_odds(client):
     with db.connect() as con:
         assert "odds" not in {r["name"] for r in con.execute("PRAGMA table_info(unit_log)")}
         m = con.execute("SELECT * FROM matches WHERE home_goals IS NOT NULL AND home_goals<>away_goals LIMIT 1").fetchone()
-        con.execute("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need) VALUES(?,'hold',?,NULL,?,3,.6,.55)",
+        con.execute("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need,method) VALUES(?,'hold',?,NULL,?,3,.6,.55,'marked')",
                     (m["id"], ("goals" if m["sport"] == "fodbold" else "points") + ":vinder", "home" if m["home_goals"] > m["away_goals"] else "away"))
         service.settle(con)
         got = [r for r in service.unit_record(con) if r["units"] == 3][0]
@@ -847,7 +864,7 @@ def test_tips_lock_first_odds_and_count_money(client):
             home = m["home_goals"] > m["away_goals"]
             sel = ("home" if home else "away") if won else ("away" if home else "home")
             stat = "goals" if m["sport"] == "fodbold" else "points"
-            con.execute("INSERT INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds) VALUES(?,?,'hold',?,NULL,?,'TEST',4,.6,?,'TEST',?)",
+            con.execute("INSERT INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method) VALUES(?,?,'hold',?,NULL,?,'TEST',4,.6,?,'TEST',?,'marked')",
                         (db.now(), m["id"], f"{stat}:vinder", sel, odds, odds))
         service.settle(con)
         h = service.history(con)
@@ -856,3 +873,22 @@ def test_tips_lock_first_odds_and_count_money(client):
         assert [g["title"] for g in h["groups"]] == ["Units", "Sport", "Type spil"] and h["groups"][0]["rows"][0]["name"] == "4 units"
         con.execute("DELETE FROM tips")
     assert client.get("/api/history").json()["items"] == []
+
+
+def test_old_tips_survive_new_method(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "gammel.db")
+    con = sqlite3.connect(tmp_path / "gammel.db")
+    con.execute("CREATE TABLE tips(created_at TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, text TEXT NOT NULL, "
+                "units INTEGER NOT NULL, p REAL NOT NULL, odds REAL NOT NULL, book TEXT NOT NULL, last_odds REAL NOT NULL, status TEXT NOT NULL DEFAULT 'afventer', actual TEXT, PRIMARY KEY(match_id, subject, market))")
+    con.execute("INSERT INTO tips VALUES('2026','TEST','hold','goals:vinder',NULL,'home','TEST',4,.6,2,'TEST',2,'afventer',NULL)")
+    con.commit(), con.close()
+    db.init(), db.init()
+    with db.connect() as con:
+        assert [tuple(r) for r in con.execute("SELECT match_id, units, method FROM tips")] == [("TEST", 4, "model")]
+
+
+def test_adjust_keeps_average_match():
+    prm = teams.Params(margin=1.3, level=.5)
+    assert teams.adjust(1.6, 1.2, 1.4, 1.6 / 1.4, 1.2 / 1.4, prm) == (pytest.approx(1.6), pytest.approx(1.2))
+    mh, ma = teams.adjust(2.6, .8, 1.4, 1.6 / 1.4, 1.2 / 1.4, prm)
+    assert mh + ma == pytest.approx(2.8 + .5 * .6) and mh - ma == pytest.approx(.4 + 1.3 * 1.4)

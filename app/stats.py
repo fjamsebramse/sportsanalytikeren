@@ -40,6 +40,18 @@ def devig(odds):
     return raw - 1, [1 / o / raw for o in odds]
 
 
+def careful(odds):
+    """Chancer uden margin, regnet på to måder. Den laveste gælder, for proportional fjernelse giver outsidere for høj chance."""
+    _, even = devig(odds)
+    if sum(1 / o for o in odds) <= 1:
+        return even
+    lo, hi = 1., 5.
+    for _ in range(40):
+        k = (lo + hi) / 2
+        lo, hi = (k, hi) if sum(o ** -k for o in odds) > 1 else (lo, k)
+    return [min(a, o ** -lo) for a, o in zip(even, odds)]
+
+
 def american(x):
     return None if x is None else 1 + (x / 100 if x > 0 else 100 / -x)
 

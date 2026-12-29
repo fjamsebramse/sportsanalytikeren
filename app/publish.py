@@ -67,6 +67,8 @@ def refresh():
             raise SystemExit(f"[web] {t} faldt fra {n} til {after[t]}. Den gamle side beholdes")
     with db.connect() as con:
         last = con.execute("SELECT MAX(created_at) FROM backtests").fetchone()[0]
+        if not con.execute("SELECT 1 FROM backtests WHERE id LIKE 'hold:%' AND params LIKE '%\"level\"%'").fetchone():
+            changed, last = True, None  # indstillinger fra en ældre udgave af modellen
     if changed and (not last or datetime.now(timezone.utc) - datetime.fromisoformat(last) > timedelta(hours=20)):
         backtest.run()
     with db.connect() as con:
