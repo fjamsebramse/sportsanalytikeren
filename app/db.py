@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS predictions(
 CREATE UNIQUE INDEX IF NOT EXISTS ux_auto ON predictions(match_id, subject, market) WHERE kind='auto';
 CREATE TABLE IF NOT EXISTS outcomes(
   day TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
-  text TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, confidence TEXT NOT NULL);
+  text TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, confidence TEXT NOT NULL,
+  odds REAL, fair REAL);
 CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
 CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
 """
@@ -75,6 +76,9 @@ def connect():
 def init():
     with connect() as con:
         con.executescript(SCHEMA)
+        if "fair" not in {r["name"] for r in con.execute("PRAGMA table_info(outcomes)")}:
+            con.execute("ALTER TABLE outcomes ADD COLUMN odds REAL")
+            con.execute("ALTER TABLE outcomes ADD COLUMN fair REAL")
         if "last_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(sources)")}:
             con.execute("ALTER TABLE sources ADD COLUMN last_ok TEXT")
             con.execute("UPDATE sources SET last_ok=last_checked WHERE status='ok'")

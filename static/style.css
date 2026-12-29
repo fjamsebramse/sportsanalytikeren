@@ -133,3 +133,6 @@ footer{font-size:13px}
 @media(max-width:360px){.brand{font-size:15px}}
 section[id]{scroll-margin-top:76px}
 @media(max-width:640px){th,td{padding:8px 5px}th:first-child,td:first-child{padding-left:0;min-width:96px}.fold>div{padding:0 14px 14px}.fold summary{padding:14px}}
+.bm{grid-column:2/-1;margin-top:4px}.bm:has(b){display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:8px;background:var(--page);border-radius:10px;padding:10px 12px}
+.bm>span{display:grid;align-content:space-between}.bm small{font-size:12px;color:var(--muted);line-height:1.25}.bm b{font-size:16px;font-variant-numeric:tabular-nums}
+.switch+.switch{margin-top:0}

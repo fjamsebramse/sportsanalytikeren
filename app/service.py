@@ -672,23 +672,23 @@ def rank(con, days=RANK_DAYS):
     for u in upcoming(con, date_to=(date.today() + timedelta(days)).isoformat()):
         m = get_match(con, u["id"])
         if m["sport"] == "cykling":
-            jobs = [(r["id"], k, None) for r in race_detail(con, m)["riders"] for k in cycling.MARKETS]
+            jobs = [(r["id"], k, None, None) for r in race_detail(con, m)["riders"] for k in cycling.MARKETS]
         else:
-            jobs = [("hold", t["key"], t["line"]) for t in team_markets(con, m)[0]]
+            jobs = [("hold", t["key"], t["line"], t["odds"]) for t in team_markets(con, m)[0]]
         if m["sport"] == "nfl":
-            jobs += [(p["player_id"], k, .5 if k == "tds" else math.floor(v) + .5) for p in squad(con, m) if p["available"]
+            jobs += [(p["player_id"], k, .5 if k == "tds" else math.floor(v) + .5, None) for p in squad(con, m) if p["available"]
                      for k, v in p["markets"].items()]
         if m["sport"] == "fodbold":
-            jobs += [(p["player_id"], scorers.MARKET, .5) for p in goal_squad(con, m)[0]]
-        for subject, market, line in jobs:
+            jobs += [(p["player_id"], scorers.MARKET, .5, None) for p in goal_squad(con, m)[0]]
+        for subject, market, line, odds in jobs:
             try:
-                e = estimate(con, m["id"], subject, market, line)
+                e = estimate(con, m["id"], subject, market, line, odds)
             except Unavailable:
                 continue
             rows += [(today(), m["id"], subject, market, line, o["selection"], wording(m, e, o), round(o["p"], 5), round(o["lo"], 5),
-                      round(o["hi"], 5), e["confidence"]) for o in e["options"]]
+                      round(o["hi"], 5), e["confidence"], o.get("odds"), o.get("fair")) for o in e["options"]]
     con.execute("DELETE FROM outcomes")
-    con.executemany("INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.executemany("INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     return len(rows)
 
 
@@ -697,7 +697,7 @@ def outcomes(con):
     ms = {m["id"]: {k: m[k] for k in ("id", "sport", "league", "date", "kickoff_utc", "home", "away")} for m in upcoming(con)}
     rows = [r for r in con.execute("SELECT * FROM outcomes ORDER BY p DESC, text, match_id, line") if r["match_id"] in ms]
     return dict(day=rows[0]["day"] if rows else None, days=RANK_DAYS, matches={r["match_id"]: ms[r["match_id"]] for r in rows},
-                items=[[r[k] for k in ("match_id", "subject", "market", "line", "selection", "text", "p", "lo", "hi", "confidence")] for r in rows])
+                items=[[r[k] for k in ("match_id", "subject", "market", "line", "selection", "text", "p", "lo", "hi", "confidence", "odds", "fair")] for r in rows])
 
 
 def track_record(con):

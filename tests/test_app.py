@@ -225,6 +225,15 @@ def test_ranking_has_every_outcome_and_agrees_with_the_match_page(client):
             page = service.match_detail(con, mid)
             want = {r["id"] for r in page["riders"]} if m["sport"] == "cykling" else {"hold"} | {q["player_id"] for q in page["players"] if q.get("available", True)}
             assert want == {k[1] for k in groups if k[0] == mid}
+        # Bookmakerens odds er med, præcis hvor kilden har dem, og sammenligningen er den samme som på kampens side.
+        priced = {(i[0], i[2], i[4]): (i[6], i[10], i[11]) for i in d["items"] if i[1] == "hold" and i[10]}
+        want = {}
+        for mid, m in d["matches"].items():
+            for t in service.team_markets(con, service.get_match(con, mid))[0] if m["sport"] != "cykling" else []:
+                if t["odds"]:
+                    for o in service.estimate(con, mid, "hold", t["key"], t["line"], t["odds"])["options"]:
+                        want[mid, t["key"], o["selection"]] = (round(o["p"], 5), o["odds"], o["fair"])
+        assert priced and priced == want and all(i[10] is None and i[11] is None for i in d["items"] if i[1] != "hold")
         texts = {i[5] for i in d["items"]}
         assert "Uafgjort" in texts and any(x.endswith(" vinder") for x in texts) and any("ikke" in x for x in texts)
         # En kamp, der er gået i gang, forsvinder fra listen.
