@@ -46,7 +46,7 @@ def kilden():
     import httpx
     head = {"X-API-Key": os.environ["PROPLINE_KEY"]}
     with httpx.Client(timeout=60, headers=head) as c:
-        print("ligaer:", [(s["key"], s["active"]) for s in c.get(propline.API).json() if any(w in s["key"] for w in ("denmark", "danish", "superliga", "aleague", "cycl"))])
+        print("ligaer:", [(s["key"], s["active"]) for s in c.get(propline.API.rstrip("/")).json() if any(w in s["key"] for w in ("denmark", "danish", "superliga", "aleague", "cycl"))])
         for sport in ("soccer_epl", "basketball_nba", "soccer_italy_serie_a"):
             r = c.get(f"{propline.API}{sport}/odds", params=dict(markets="h2h"))
             print(sport, "bookmakere:", sorted({b["key"] for e in r.json() for b in e["bookmakers"]}))
@@ -57,7 +57,7 @@ def kilden():
         for b in e["bookmakers"]:
             for mk in b["markets"][:14]:
                 print("eksempel", b["key"], {k: v for k, v in mk.items() if k not in ("outcomes", "last_update")}, [{k: v for k, v in o.items() if v is not None and k in ("name", "description", "point", "side", "period")} for o in mk["outcomes"][:2]])
-        print("nulstillet kvote:", {k: v for k, v in c.get(propline.API).headers.items() if k.lower().startswith("x-daily")})
+        print("nulstillet kvote:", {k: v for k, v in c.get(propline.API.rstrip("/")).headers.items() if k.lower().startswith("x-daily")})
 
 
 def main():
