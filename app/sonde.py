@@ -1,50 +1,52 @@
-"""Afprøvning: hvor meget CS2 er der? Viser kun antal."""
-import os
-from collections import Counter, defaultdict
+"""Afprøvning: hvilke fodboldligaer har både brugerens bookmakere og Pinnacle? Viser kun antal."""
+import os, time
+from collections import Counter
+from datetime import date, timedelta
 from statistics import median
 import httpx
+from .stats import careful
 
-H = {"X-API-Key": os.environ["PROPLINE_KEY"]}
-B = "https://api.prop-line.com/v1/sports/esports/"
+B = "https://api.prop-line.com/v1/sports"
 OWN = ("unibet", "danskespil", "bet25")
+MARKET = ("pinnacle", "matchbook", "betfair_ex", "sxbet", "novig", "betonlineag", "draftkings", "fanduel", "bovada", "heritage", "dafabet", "sbobet")
 dec = lambda a: 1 + (a / 100 if a > 0 else 100 / -a)
-with httpx.Client(timeout=60, headers=H) as c:
-    r = c.get(B + "odds", params={"markets": "h2h,spreads,totals"})
-    print("odds", r.status_code, len(r.content))
-    ev = r.json() if r.status_code == 200 else []
-    print("kampe", len(ev), "felter", sorted(ev[0]) if ev else [])
-    title = lambda e: next((str(e[k]) for k in ("league", "title", "tournament", "sport_title", "competition") if e.get(k)), "?")
-    print("titler", Counter(title(e) for e in ev).most_common(25))
-    books, both, value, marg = defaultdict(Counter), Counter(), defaultdict(list), defaultdict(list)
-    for e in ev:
-        t = "CS2" if any(x in str({k: v for k, v in e.items() if k != "bookmakers"}).lower() for x in ("cs2", "counter")) else "andet"
-        q = {}
-        for b in e.get("bookmakers", []):
-            for m in b["markets"]:
-                books[t][b["key"], m["key"]] += 1
-                if m["key"] == "h2h" and len(m["outcomes"]) == 2:
-                    q[b["key"]] = {o["name"]: dec(o["price"]) for o in m["outcomes"]}
-        for b, o in q.items():
-            marg[t, b].append(sum(1 / x for x in o.values()) - 1)
-        own = [b for b in OWN if b in q]
-        fair = {b: {n: 1 / x / sum(1 / y for y in o.values()) for n, x in o.items()} for b, o in q.items() if b not in OWN and .985 <= sum(1 / y for y in o.values()) <= 1.1}
-        both[t, "alle"] += 1
-        both[t, "egen bookmaker"] += bool(own)
-        both[t, "pinnacle"] += "pinnacle" in q
-        both[t, "egen + pinnacle"] += bool(own and "pinnacle" in q)
-        if own and "pinnacle" in fair and len(fair) >= 3:
-            both[t, "kan få units"] += 1
-            for b in own:
-                for n, x in q[b].items():
-                    ps = [f[n] for f in fair.values() if n in f]
-                    if len(ps) >= 3:
-                        value[t, b].append(median(ps) * x - 1)
-    print("dækning", dict(both))
-    for t, x in books.items():
-        print(t, x.most_common(45))
-    print("margin", {k: round(median(v), 3) for k, v in marg.items()})
-    print("værdi", {k: (len(v), round(median(v), 3), round(max(v), 3), sum(x >= .01 for x in v)) for k, v in value.items()})
-    r = c.get(B + "scores", params={"daysFrom": 3})
-    s = r.json() if r.status_code == 200 else []
-    print("scores", r.status_code, len(s), Counter(str(x.get("status")) for x in s), sorted(s[0]) if s else [])
-    print("kald tilbage", {k: v for k, v in r.headers.items() if "remaining" in k.lower()})
+with httpx.Client(timeout=60, headers={"X-API-Key": os.environ["PROPLINE_KEY"]}) as c:
+    r = c.get(B); s = r.json(); s = s if isinstance(s, list) else s.get("sports", s)
+    keys = sorted({x["key"] for x in s if x["key"].startswith("soccer")})
+    print("ligaer", len(keys), keys)
+    for k in keys:
+        t = time.monotonic()
+        r = c.get(f"{B}/{k}/odds", params=dict(markets="h2h,totals,spreads", bookmakers=",".join(OWN + MARKET)))
+        if r.status_code != 200:
+            print(k, "HTTP", r.status_code); continue
+        n, val = Counter(), []
+        for e in r.json():
+            if e.get("live") or e.get("is_outright") or not e.get("away_team"): continue
+            soon = e["commence_time"][:10] <= (date.today() + timedelta(16)).isoformat()
+            n["kampe"] += 1; n["16 dage"] += soon
+            lines = {}
+            for b in e["bookmakers"]:
+                for m in b["markets"]:
+                    if m.get("period") or m.get("team"): continue
+                    if m["key"] == "h2h" and len(m["outcomes"]) != 3: continue
+                    pt = {abs(o.get("point") or 0) for o in m["outcomes"]}
+                    if len(pt) == 1 and len(m["outcomes"]) in (2, 3):
+                        lines.setdefault((m["key"], pt.pop()), {})[b["key"]] = {(o["name"], o.get("point")): dec(o["price"]) for o in m["outcomes"]}
+            have = {b for q in lines.values() for b in q}
+            for b in OWN + ("pinnacle",): n[b] += b in have
+            ok = 0
+            for q in lines.values():
+                fair = {b: dict(zip(o, careful(list(o.values())))) for b, o in q.items() if b not in OWN and .985 < sum(1 / x for x in o.values()) < 1.1}
+                sharp = fair.pop("pinnacle", None)
+                if not sharp or len(fair) < 2: continue
+                for b in OWN:
+                    for o, x in q.get(b, {}).items():
+                        f = [y[o] for y in fair.values() if o in y]
+                        if o in sharp and f:
+                            ok = 1; val.append(min(sharp[o], median(f)) * x - 1)
+            n["kan få units"] += ok
+        sc = c.get(f"{B}/{k}/scores", params=dict(date_from=(date.today() - timedelta(25)).isoformat(), date_to=date.today().isoformat()))
+        st = Counter(x.get("status") for x in sc.json()) if sc.status_code == 200 else sc.status_code
+        print(k, dict(n), "odds", len(val), "median", round(median(val), 3) if val else None, "1-15%", sum(.01 <= v <= .15 for v in val), "facit", dict(st) if isinstance(st, Counter) else st)
+        time.sleep(max(0, .5 - (time.monotonic() - t)))
+    print("tilbage", r.headers.get("x-daily-remaining"))
