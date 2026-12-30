@@ -407,12 +407,27 @@ async function historyPage() {
 async function more() {
   const bad = (await upkeep(await api("status"))).filter(c => !c.ok).length;
   app.innerHTML = `<h1>Mere</h1><section class="list menu">
+    <a class="fix two" href="#/guide"><span class="t"><span>Sådan bruger du appen</span><span class="muted small">Din plan til og med 10. marts 2027</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/favoritter"><span class="t"><span>Favoritter</span><span class="muted small">Dine hold og spillere</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/mine-spil"><span class="t"><span>Mine spil</span><span class="muted small">Spil, du selv har markeret som spillet, med gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/historik"><span class="t"><span>Historik</span><span class="muted small">Appens forslag med resultat, hitrate og gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/model"><span class="t"><span>Modelkvalitet</span><span class="muted small">Se, hvor godt modellen har ramt i test og i praksis</span></span><span class="go" aria-hidden="true">›</span></a>
     ${WEB ? `<a class="fix two" href="#/min-liste"><span class="t"><span>Sikkerhedskopi</span><span class="muted small">Gem eller indlæs din liste og dine favoritter</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}</section>`;
+}
+
+/* ---------- Guide ---------- */
+async function guide() {
+  const {games} = (await api("history")).close[0], unit = `${num(stake(), stake() % 1 ? 2 : 0)} kr.`, points = (title, items) => `<section><h2>${title}</h2><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul></section>`;
+  app.innerHTML = `<h1>Sådan bruger du appen</h1><p class="sub">Planen gælder til og med 10. marts 2027. Formålet er at finde ud af, om forslagene holder, ikke at tjene penge.</p>
+  <section><h2>Så langt er vi</h2><p><strong>${num(games)} af 100 kampe er målt mod slutodds.</strong></p><progress max="100" value="${Math.min(games, 100)}" aria-label="Målte kampe"></progress><p class="small muted">Appen måler selv, også når du ikke spiller. <a href="#/historik">Se resultatet</a></p></section>
+  ${points("Før du starter", [`Vælg kroner pr. unit under <a href="#/topliste">Topliste</a> og "Flere filtre". Lige nu er 1 unit ${unit}`, "Sæt et beløb af, som du har råd til at tabe helt, fx 100 units. Fyld det ikke op undervejs.", "Du behøver ikke at spille. Appen samler de samme data uden dine penge."])}
+  ${points("Når du vil spille", ['Åbn <a href="#/forslag">Forslag</a> højst 1-2 gange om dagen. Er listen tom, så spil ikke.', "Tag højst ét spil pr. kamp.", "Tjek skader og nyheder.", 'Find oddset hos din bookmaker. Er det lavere end "Spil kun til mindst", så lad være.', "Spil det beløb, der står ved units, og aldrig mere.", 'Tryk på "Spillet", og ret odds og beløb, hvis de var anderledes.'])}
+  ${points("En gang om ugen", ['<a href="#/historik">Historik</a>: Se, om forslagene slår slutodds.', '<a href="#/kilder">Status og kilder</a>: Tjek, at alt er i orden.', '<a href="#/mine-spil">Mine spil</a>: Tjek, at dine spil er afgjort rigtigt.', ...(WEB ? ['<a href="#/min-liste">Sikkerhedskopi</a>: Gem en ny kopi.'] : [])])}
+  ${points("Undgå", ["At sætte indsatsen op efter en god eller dårlig uge.", "At spille på noget, alene fordi det står højt på Topliste eller Spillere. Følg kun units.", 'At spille på udfald under "Mistænkeligt høje odds".', "At dømme appen på hitraten. Den svinger for meget på så få spil."])}
+  <section><h2>10. marts: Hvad så?</h2><p>Se på værdien mod slutodds under <a href="#/historik">Historik</a>.</p><ul><li><strong>Over 2 %:</strong> Overvej næste skridt.</li><li><strong>0 til 2 %:</strong> Fortsæt på gratisudgaven, og saml mere.</li><li><strong>Under 0 %:</strong> Stop med at spille efter forslagene.</li><li><strong>Under 100 målte kampe:</strong> Vent med at konkludere.</li></ul>
+  ${WEB ? `<p class="small muted">Midt i februar kan appen bede dig om at forny tidsplanen på GitHub. Følg da linket under <a href="#/kilder">Status og kilder</a>.</p>` : ""}</section>
+  <p class="small muted">Tallene er estimater og ikke garantier. Spil er for personer over 18 år. Holder det op med at være sjovt, så tag en pause. Du finder hjælp hos StopSpillet og kan udelukke dig selv via ROFUS nederst på siden.</p>`;
 }
 
 /* ---------- Kamp ---------- */
@@ -810,8 +825,8 @@ async function sourcesPage() {
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
-const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere"};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, guide, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
+const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere", guide: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
