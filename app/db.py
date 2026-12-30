@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS tips(
   created_at TEXT NOT NULL, match_id TEXT NOT NULL, subject TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL,
   text TEXT NOT NULL, units INTEGER NOT NULL, p REAL NOT NULL, odds REAL NOT NULL, book TEXT NOT NULL, last_odds REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'afventer', actual TEXT, method TEXT NOT NULL DEFAULT 'model', PRIMARY KEY(match_id, subject, market, method));
+CREATE TABLE IF NOT EXISTS starts(match_id TEXT PRIMARY KEY, start TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
 CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
 """
@@ -110,6 +111,9 @@ def init():
         for name, kind in (("stake", "REAL"), ("book", "TEXT"), ("units", "INTEGER")):  # brugerens egne spil
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(predictions)")}:
                 con.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
+        for name, kind in (("start", "TEXT"), ("close_p", "REAL"), ("close_at", "TEXT")):  # Pinnacles sidste chance før kampstart
+            if name not in {r["name"] for r in con.execute("PRAGMA table_info(tips)")}:
+                con.execute(f"ALTER TABLE tips ADD COLUMN {name} {kind}")
         if "last_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(sources)")}:
             con.execute("ALTER TABLE sources ADD COLUMN last_ok TEXT")
             con.execute("UPDATE sources SET last_ok=last_checked WHERE status='ok'")

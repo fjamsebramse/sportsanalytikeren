@@ -869,7 +869,7 @@ def test_tips_lock_first_odds_and_count_money(client):
         service.settle(con)
         h = service.history(con)
         assert (h["total"]["settled"], h["total"]["hits"], h["total"]["staked"]) == (3, 2, 12)
-        assert h["total"]["profit"] == pytest.approx(4 * 1.5 - 4 + 4) and h["total"]["beat"] == 0
+        assert h["total"]["profit"] == pytest.approx(4 * 1.5 - 4 + 4)
         assert [g["title"] for g in h["groups"]] == ["Units", "Sport", "Type spil"] and h["groups"][0]["rows"][0]["name"] == "4 units"
         con.execute("DELETE FROM tips")
     assert client.get("/api/history").json()["items"] == []
@@ -1164,3 +1164,38 @@ def test_nba_player_odds_from_market_to_result(client):
         for t in ("predictions", "tips", "unit_log", "outcomes", "nba_props"):
             con.execute(f"DELETE FROM {t} WHERE match_id='NBATEST'")
         con.execute("DELETE FROM matches WHERE id='NBATEST'")
+
+
+def test_closing_odds_are_locked_at_kickoff(client):
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime.now(timezone.utc)
+    at = lambda h: (t0 + timedelta(hours=h)).isoformat(timespec="seconds")
+
+    def quote(con, home, seen):
+        con.execute("DELETE FROM prices")
+        con.executemany("INSERT INTO prices VALUES('SLUT','hold','points:vinder',NULL,?,?,?,?)",
+                        [(s, b, o, seen) for b in ("pinnacle", "unibet") for s, o in (("home", home), ("away", 1.95))])
+    with db.connect() as con:
+        con.execute("INSERT INTO matches(id,source,sport,league,season,date,home,away) VALUES('SLUT','x','nba','NBA','2026-27',?,'TESTHJEM','TESTUDE')", (at(5)[:10],))
+        con.execute("INSERT INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method) VALUES(?,'SLUT','hold','points:vinder',NULL,'home','TEST',2,.5,2.1,'TEST',2.1,'marked')", (at(0),))
+        con.execute("INSERT INTO starts VALUES('SLUT',?)", (at(5),))  # kilden selv mangler starttid
+        quote(con, 1.95, at(0))
+        assert service.log_close(con, at(0)) == 1
+        tip = lambda: con.execute("SELECT * FROM tips WHERE match_id='SLUT'").fetchone()
+        assert tip()["close_p"] == pytest.approx(.5) and service.close_value(tip(), at(4)) is None  # ikke begyndt
+        assert service.close_value(tip(), at(6)) is None and service.close_sum([tip()], at(6))["begun"] == 1  # 5 timer før start er for gammelt
+        quote(con, 1.80, at(4))
+        assert service.log_close(con, at(4)) == 1
+        locked = tip()["close_p"]
+        quote(con, 1.10, at(6))
+        assert service.log_close(con, at(6)) == 0 and tip()["close_p"] == locked > .5
+        got = service.close_sum([tip()], at(6))
+        assert got["n"] == 1 and got["beat"] == 1 and got["mean"] == pytest.approx(2.1 * locked - 1) and got["lo"] is None
+        con.execute("DELETE FROM prices WHERE book='pinnacle'")
+        assert service.log_close(con, at(4.5)) == 0 and tip()["close_p"] == locked
+        many = [dict(tip()) | dict(match_id=str(i), odds=2.1 + i / 1000) for i in range(30)]
+        s = service.close_sum(many, at(6))
+        assert s["games"] == 30 and s["lo"] < s["mean"] < s["hi"]
+        for t in ("tips", "starts", "prices"):
+            con.execute(f"DELETE FROM {t} WHERE match_id='SLUT'")
+        con.execute("DELETE FROM matches WHERE id='SLUT'")
