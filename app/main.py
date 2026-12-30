@@ -107,7 +107,7 @@ def api_status():
 def api_matches(sport: str | None = None, league: str | None = None, date_from: str | None = None,
                 date_to: str | None = None):
     with turn, db.connect() as con:
-        return service.upcoming(con, sport, league, date_from, date_to)[:150]
+        return service.upcoming(con, sport, league, date_from, date_to)[:300]
 
 
 @app.get("/api/outcomes")

@@ -6,13 +6,14 @@ odds, og publish.py fjerner dem fra den database, som kan hentes.
 import os
 from datetime import date, datetime, timedelta, timezone
 
-from .. import db, nba
-from ..service import BOOKS, MARKET
+from .. import db, market, nba
+from ..service import BOOKS, MARKET, needed
 from ..stats import american
 from .base import Source
 from .names import resolve
 
 MAX_AGE = 45  # minutter. Gamle odds kan ligne værdi, som ikke findes mere
+CORE = 150     # så mange kald skal være tilbage i dag, før de ekstra ligaer hentes
 API = "https://api.prop-line.com/v1/sports/"
 SPORTS = {"Premier League": "soccer_epl", "LaLiga": "soccer_la_liga", "Serie A": "soccer_serie_a", "Bundesliga": "soccer_bundesliga", "A-League": "soccer_a_league", "NBA": "basketball_nba", "NFL": "football_nfl"}
 NFL = dict(ARI="Arizona Cardinals", ATL="Atlanta Falcons", BAL="Baltimore Ravens", BUF="Buffalo Bills", CAR="Carolina Panthers", CHI="Chicago Bears",
@@ -131,7 +132,7 @@ def match_of(event, league, known, upcoming):
 
 class PropLine(Source):
     def update(self, client, log=print):
-        head, rows, missing, failed, names, strange, starts = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], [], {}, set(), {}
+        head, rows, missing, failed, names, strange, starts, r = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], [], {}, set(), {}, None
         end = (date.today() + timedelta(16)).isoformat()
         for league, sport in SPORTS.items():
             with db.connect() as con:
@@ -166,6 +167,26 @@ class PropLine(Source):
                     rows += [(mid, *x) for x in got]
                 else:
                     missing.append(f"{e['home_team']} – {e['away_team']}")
+        left, extra = int(r.headers.get("x-daily-remaining", 10 ** 6)) if r is not None else 10 ** 6, {}
+        for league, (sport, _) in market.LEAGUES.items():  # kun til odds: kampen oprettes, når en af brugerens bookmakere har den
+            if left < CORE:
+                log(f"[propline] kun {left} kald tilbage i dag, så {league} og resten af de ekstra ligaer venter")
+                break
+            r = client.get(f"{API}{sport}/odds", headers=head, params=dict(markets="h2h,totals,spreads", bookmakers=",".join([*BOOKS, *MARKET])))
+            left = int(r.headers.get("x-daily-remaining", left))
+            if r.status_code != 200:
+                failed.append(f"{league} (HTTP {r.status_code})")
+                continue
+            for e in r.json():
+                if e.get("live") or e.get("is_outright") or not e.get("away_team") or not date.today() <= market.begins(e).date() <= date.fromisoformat(end):
+                    continue
+                got = parse(e, league)
+                if any(x[4] in BOOKS for x in got):
+                    with db.connect() as con:
+                        mid = market.match(con, league, e)
+                    starts[mid] = market.begins(e).isoformat(timespec="seconds")
+                    extra[league] = extra.get(league, 0) + 1
+                    rows += [(mid, *x) for x in got]
         if failed and not rows:
             raise RuntimeError(f"Ingen odds hentet: {', '.join(failed)}")
         with db.connect() as con:
@@ -174,10 +195,12 @@ class PropLine(Source):
             con.execute("DELETE FROM starts")
             con.executemany("INSERT INTO starts VALUES(?,?)", starts.items())
             n = nba.refresh(con, names, BOOKS, MARKET)
+            k = market.refresh(con, BOOKS, MARKET, needed)
         log(f"[propline] spillerodds: NFL {len({(r[0], r[1]) for r in rows if r[2] in PLAYER['NFL'].values()})} spillere, uden match: {sorted(strange) or 'ingen'}; NBA {len({(r[0], r[1]) for r in rows if r[2] in nba.MARKETS})} spillere, {n} grænser vurderet")
+        log(f"[propline] ekstra ligaer: {extra or 'ingen kampe'}, {k} grænser vurderet. Kald tilbage i dag: {left}")
         log(f"[propline] {len(rows)} odds i {len({r[0] for r in rows})} kampe. Uden match: {missing or 'ingen'}. Fejlede: {failed or 'ingen'}")
         return bool(rows)
 
 
 SOURCE = PropLine("propline", "PropLine", "https://prop-line.com", "Vilkår: enkelte odds og beregninger på kampstatistik må vises på hjemmesider, men data må ikke udgives som datasæt. Ikke open source. Gratis plan. "
-                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med. Desuden spillerodds til fodbold, NBA og NFL og facit til de NBA-spillere, appen vurderer, samt kort, assists og spilletid pr. spiller i de fem andre fodboldligaer, som PropLine samler fra ESPN; appen viser kun beregninger på dem")
+                  "PropLine indsamler selv oddsene fra bookmakerne.", "Odds fra Oddset (Danske Spil) og Unibet (international udgave) før kampstart. Markedets chance er beregnet ud fra Pinnacle og op til 11 andre bookmakere og børser. Superligaen er ikke med. Desuden kampprogram, odds og resultater for 13 fodboldligaer og turneringer, som appen ikke har en model for. Desuden spillerodds til fodbold, NBA og NFL og facit til de NBA-spillere, appen vurderer, samt kort, assists og spilletid pr. spiller i de fem andre fodboldligaer, som PropLine samler fra ESPN; appen viser kun beregninger på dem")

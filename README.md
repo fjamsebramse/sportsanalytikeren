@@ -114,6 +114,12 @@ Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ik
 ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
 deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.
 
+## Ligaer kun til odds
+
+`app/market.py` har 13 fodboldligaer og turneringer uden model. Chancen er medianen af mindst tre bookmakere uden margin, og units
+beregnes som ellers. Kampe, odds og resultater kommer fra PropLine. Pokalkampe afgøres efter 90 minutter. De ekstra ligaer hentes kun,
+når der er mindst 150 af dagens kald tilbage, så de andre ligaer altid kommer først.
+
 ## Slutodds
 
 Ved hver hentning gemmes Pinnacles chance uden margin for de forslag, hvis kamp ikke er begyndt. Den sidste før kampstart bliver

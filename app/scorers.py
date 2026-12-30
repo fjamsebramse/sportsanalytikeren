@@ -67,7 +67,7 @@ class Data:
                              (league, league)):
             rows[r["match_id"], r["team"]].append(r)
         self.games, spelled = defaultdict(list), defaultdict(set)
-        for m in con.execute("SELECT * FROM matches WHERE sport='fodbold' AND home_goals IS NOT NULL AND (? IS NULL OR league=?) "
+        for m in con.execute("SELECT * FROM matches WHERE sport='fodbold' AND source<>'propline' AND home_goals IS NOT NULL AND (? IS NULL OR league=?) "
                              "ORDER BY date, id", (league, league)):
             if "undated" in m["extra"]:
                 continue
@@ -147,7 +147,7 @@ def usable(games):
 def backtest(con, team_params, tune, test):
     data, cases = Data(con), []
     leagues = defaultdict(list)
-    for m in con.execute("SELECT * FROM matches WHERE sport='fodbold' AND home_goals IS NOT NULL ORDER BY date, id"):
+    for m in con.execute("SELECT * FROM matches WHERE sport='fodbold' AND source<>'propline' AND home_goals IS NOT NULL ORDER BY date, id"):
         if "undated" not in m["extra"]:
             leagues[m["league"], m["season"]].append(dict(m) | dict(extra=json.loads(m["extra"])))
     for (league, season), ms in leagues.items():

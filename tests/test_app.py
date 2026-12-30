@@ -757,7 +757,7 @@ def test_bookmaker_odds(client, monkeypatch, tmp_path):
         def get(self, url, headers, params):
             self.calls.append(url)
             assert headers == {"X-API-Key": "TESTNØGLE"} and "TESTNØGLE" not in url + str(params)
-            return httpx.Response(200 if "a_league" in url else 404, json=[event, live, stranger])
+            return httpx.Response(200 if "soccer_a_league" in url else 404, json=[event, live, stranger] if "soccer_a_league" in url else [])
     assert propline.SOURCE.update(Fake(), lambda *_: None)
     with db.connect() as con:
         service.rank(con)
@@ -870,7 +870,7 @@ def test_tips_lock_first_odds_and_count_money(client):
         h = service.history(con)
         assert (h["total"]["settled"], h["total"]["hits"], h["total"]["staked"]) == (3, 2, 12)
         assert h["total"]["profit"] == pytest.approx(4 * 1.5 - 4 + 4)
-        assert [g["title"] for g in h["groups"]] == ["Units", "Sport", "Type spil"] and h["groups"][0]["rows"][0]["name"] == "4 units"
+        assert [g["title"] for g in h["groups"]] == ["Units", "Sport", "Liga", "Type spil"] and h["groups"][0]["rows"][0]["name"] == "4 units"
         con.execute("DELETE FROM tips")
     assert client.get("/api/history").json()["items"] == []
 
@@ -1199,3 +1199,65 @@ def test_closing_odds_are_locked_at_kickoff(client):
         for t in ("tips", "starts", "prices"):
             con.execute(f"DELETE FROM {t} WHERE match_id='SLUT'")
         con.execute("DELETE FROM matches WHERE id='SLUT'")
+
+
+# ---------- Ligaer kun til odds ----------
+def test_odds_only_league_from_market_to_result(client):
+    import httpx
+    from datetime import datetime, timedelta, timezone
+    from app import market
+    now = datetime.now(timezone.utc)
+    start = now + timedelta(days=2)
+    e = dict(id="77", home_team="TESTHJEM", away_team="TESTUDE", commence_time=start.isoformat())
+    with db.connect() as con:
+        before = len(con.execute("SELECT 1 FROM matches").fetchall())
+        mid = market.match(con, "FA Cup", e)
+        assert market.match(con, "FA Cup", e | dict(id="78", commence_time=(start + timedelta(days=1)).isoformat())) == mid  # flyttet og nyt id
+        market.match(con, "FA Cup", e)
+        assert len(con.execute("SELECT 1 FROM matches").fetchall()) == before + 1
+        put = lambda b, mk, line, o: con.executemany("INSERT INTO prices VALUES(?,'hold',?,?,?,?,?,?)", [(mid, mk, line, s, b, x, db.now()) for s, x in o.items()])
+        con.execute("DELETE FROM prices")
+        for b, x in (("pinnacle", 2.0), ("draftkings", 1.98), ("bovada", 2.02), ("unibet", 2.2)):
+            put(b, "goals:vinder", None, dict(home=x, draw=3.6, away=4.0))
+            put(b, "goals:total", 2.5, dict(over=1.9, under=1.95))
+            if b != "unibet":
+                put(b, "goals:total", 3.5, dict(over=3.0, under=1.38))  # ingen af brugerens bookmakere
+        assert market.refresh(con, service.BOOKS, service.MARKET, service.needed) == 2
+        service.rank(con)
+        rows = con.execute("SELECT * FROM outcomes WHERE match_id=?", (mid,)).fetchall()
+        assert {(r["market"], r["line"]) for r in rows} == {("goals:vinder", None), ("goals:total", 2.5)}
+        assert sum(r["p"] for r in rows if r["market"] == "goals:vinder") == pytest.approx(1, abs=1e-3)
+        assert service.log_units(con) and con.execute("SELECT selection FROM tips WHERE match_id=? AND method='marked'", (mid,)).fetchone()[0] == "home"
+        d = service.match_detail(con, mid)
+        assert d["only"] and [t["key"] for t in d["team_markets"]] == ["goals:vinder", "goals:total"] and d["form"] == []
+        assert "FA Cup" not in {c["league"] for c in service.status(con)["coverage"]}
+        assert not [r for r in service.search(con, "testhjem") if r["kind"] == "hold"] and service.search(con, "testhjem")[0]["key"] == mid
+        assert service.snapshot(con) >= 0 and not con.execute("SELECT 1 FROM predictions WHERE match_id=?", (mid,)).fetchone()
+        con.execute("DELETE FROM prices")
+    got = json.loads(web.handle("estimate", "POST", json.dumps(dict(match_id=mid, subject="hold", market="goals:total", line=2.5)))[1])
+    assert got["source"] == "PropLine" and "90 minutter" in got["warnings"][0]
+    assert "(2,5)" in json.loads(web.handle("estimate", "POST", json.dumps(dict(match_id=mid, subject="hold", market="goals:total", line=4.5)))[1])["unavailable"]
+
+    half = lambda h1, h2: [dict(stat_type=f"period_h{i}_{s}", stat_value=v) for i, h in ((1, h1), (2, h2)) for s, v in zip(("home", "away"), h)]
+
+    def answer(req):
+        if req.url.path.endswith("/scores"):
+            return httpx.Response(200, json=[e | dict(status="final", home_score=2, away_score=1, period="AET")])
+        return httpx.Response(200, json=dict(stats=half((0, 1), (1, 0))))
+    with db.connect() as con, httpx.Client(transport=httpx.MockTransport(answer)) as c:
+        assert market.results(con, c, "https://x.test/", {}, 0, lambda *_: None, now) == 0  # ikke spillet endnu
+        assert market.results(con, c, "https://x.test/", {}, 0, lambda *_: None, start + timedelta(hours=3)) == 1
+        assert tuple(con.execute("SELECT home_goals, away_goals FROM matches WHERE id=?", (mid,)).fetchone()) == (1, 1)  # sejren i forlænget tid tæller ikke
+        service.settle(con)
+        assert con.execute("SELECT status FROM tips WHERE match_id=?", (mid,)).fetchone()[0] == "ikke ramt"
+        con.execute("UPDATE matches SET home_goals=NULL, away_goals=NULL, date=? WHERE id=?", ((now - timedelta(days=20)).date().isoformat(), mid))
+        con.execute("UPDATE tips SET status='afventer' WHERE match_id=?", (mid,))
+        service.settle(con)
+        assert con.execute("SELECT status FROM tips WHERE match_id=?", (mid,)).fetchone()[0] == "annulleret"
+        for t in ("tips", "unit_log", "outcomes", "market_lines"):
+            con.execute(f"DELETE FROM {t} WHERE match_id=?", (mid,))
+        con.execute("DELETE FROM matches WHERE id=?", (mid,))
+    assert market.full_time(dict(home_score=2, away_score=0, period=None), None) == (2, 0) and market.full_time(dict(home_score=2, away_score=1, period="AET"), None) is None
+    assert market.full_time(dict(home_score=1, away_score=1), []) is None
+    names = open(service.__file__.replace("app/service.py", "static/app.js"), encoding="utf-8").read().split("const ODDS = ")[1].split(";")[0]
+    assert json.loads(names) == list(market.LEAGUES)  # skærmen og beregningen har samme ligaer

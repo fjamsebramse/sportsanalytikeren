@@ -66,7 +66,7 @@ def remove(con, pid):
 
 GET = {"status": service.status, "match": lambda con, id: service.match_detail(con, id),
        "matches": lambda con, sport=None, league=None, date_from=None, date_to=None:
-           service.upcoming(con, sport, league, date_from, date_to)[:150],
+           service.upcoming(con, sport, league, date_from, date_to)[:300],
        "team": service.team_page, "player": lambda con, id: service.player_page(con, id),
        "search": lambda con, q="": service.search(con, q), "outcomes": service.outcomes, "list": service.my_list, "favorites": favorites, "backtest": backtests, "history": service.history}
 POST = {"estimate": lambda con, **b: service.estimate(con, **b), "list": save, "result": result, "favorites": toggle_favorite}

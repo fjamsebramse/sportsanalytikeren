@@ -21,7 +21,7 @@ def show(log, rep):
 
 def league_games(con, sport):
     out = {}
-    for m in con.execute("SELECT * FROM matches WHERE sport=? AND home_goals IS NOT NULL ORDER BY date, id", (sport,)):
+    for m in con.execute("SELECT * FROM matches WHERE sport=? AND source<>'propline' AND home_goals IS NOT NULL ORDER BY date, id", (sport,)):
         m = dict(m)
         m["extra"] = json.loads(m["extra"])
         if "undated" not in m["extra"]:
