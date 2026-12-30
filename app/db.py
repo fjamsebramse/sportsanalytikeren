@@ -114,7 +114,7 @@ def init():
         for name, kind in (("stake", "REAL"), ("book", "TEXT"), ("units", "INTEGER")):  # brugerens egne spil
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(predictions)")}:
                 con.execute(f"ALTER TABLE predictions ADD COLUMN {name} {kind}")
-        for name, kind in (("start", "TEXT"), ("close_p", "REAL"), ("close_at", "TEXT")):  # Pinnacles sidste chance før kampstart
+        for name, kind in (("start", "TEXT"), ("close_p", "REAL"), ("close_at", "TEXT"), ("model_p", "REAL")):  # Pinnacles sidste chance før kampstart og modellens chance, da forslaget opstod
             if name not in {r["name"] for r in con.execute("PRAGMA table_info(tips)")}:
                 con.execute(f"ALTER TABLE tips ADD COLUMN {name} {kind}")
         if "last_ok" not in {r["name"] for r in con.execute("PRAGMA table_info(sources)")}:

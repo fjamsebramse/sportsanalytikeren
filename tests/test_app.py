@@ -1228,6 +1228,7 @@ def test_odds_only_league_from_market_to_result(client):
         assert {(r["market"], r["line"]) for r in rows} == {("goals:vinder", None), ("goals:total", 2.5)}
         assert sum(r["p"] for r in rows if r["market"] == "goals:vinder") == pytest.approx(1, abs=1e-3)
         assert service.log_units(con) and con.execute("SELECT selection FROM tips WHERE match_id=? AND method='marked'", (mid,)).fetchone()[0] == "home"
+        assert con.execute("SELECT model_p FROM tips WHERE match_id=?", (mid,)).fetchone()[0] is None  # ingen model i ligaen
         d = service.match_detail(con, mid)
         assert d["only"] and [t["key"] for t in d["team_markets"]] == ["goals:vinder", "goals:total"] and d["form"] == []
         assert "FA Cup" not in {c["league"] for c in service.status(con)["coverage"]}
@@ -1261,3 +1262,23 @@ def test_odds_only_league_from_market_to_result(client):
     assert market.full_time(dict(home_score=1, away_score=1), []) is None
     names = open(service.__file__.replace("app/service.py", "static/app.js"), encoding="utf-8").read().split("const ODDS = ")[1].split(";")[0]
     assert json.loads(names) == list(market.LEAGUES)  # skærmen og beregningen har samme ligaer
+
+
+def test_models_opinion_is_locked_with_the_tip(client):
+    with db.connect() as con:
+        service.rank(con)
+        r = con.execute("SELECT o.* FROM outcomes o JOIN matches m ON m.id=o.match_id WHERE o.market='points:vinder' AND o.selection='home' LIMIT 1").fetchone()
+        mid, model = r["match_id"], round(r["p"], 4)
+        con.execute("DELETE FROM prices")
+        for b, x in (("pinnacle", 2.0), ("draftkings", 2.0), ("bovada", 2.0), ("unibet", 2.2)):
+            con.executemany("INSERT INTO prices VALUES(?,'hold','points:vinder',NULL,?,?,?,?)", [(mid, s, b, o, db.now()) for s, o in (("home", x), ("away", 1.85))])
+        assert service.log_units(con)
+        tip = lambda: con.execute("SELECT * FROM tips WHERE match_id=? AND method='marked'", (mid,)).fetchone()
+        assert tip()["model_p"] == model and service.agrees(tip()) == (model * 2.2 > 1)
+        con.execute("UPDATE outcomes SET p=.99 WHERE match_id=?", (mid,))
+        service.log_units(con)
+        assert tip()["model_p"] == model
+        names = {c["name"]: c for c in service.history(con)["close"]}
+        assert ("Heraf: modellen enig" in names) != ("Heraf: modellen uenig" in names)
+        for t in ("tips", "unit_log", "prices"):
+            con.execute(f"DELETE FROM {t} WHERE match_id=?", (mid,))

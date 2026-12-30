@@ -114,6 +114,11 @@ Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ik
 ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
 deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.
 
+## Modellens mening
+
+`tips.model_p` er modellens chance, da et forslag opstod. Den påvirker ikke units. Historik viser forslag, hvor modellen var enig og uenig,
+hver for sig mod slutodds, så det kan afgøres, om modellen tilfører noget. Tom betyder ingen model eller et forslag fra før 30.12.2026.
+
 ## Ligaer kun til odds
 
 `app/market.py` har 13 fodboldligaer og turneringer uden model. Chancen er medianen af mindst tre bookmakere uden margin, og units

@@ -972,6 +972,11 @@ def close_value(r, now=None):
     return r["odds"] * r["close_p"] - 1 if gap <= timedelta(hours=CLOSE) else None
 
 
+def agrees(r):
+    """Så modellen også værdi til forslagets odds? None uden model eller for forslag fra før, det blev gemt."""
+    return None if r["model_p"] is None else r["model_p"] * r["odds"] > 1
+
+
 def close_sum(rows, now=None):
     """Kræver ikke resultater. Sikkerheden regnes pr. kamp, for flere forslag i samme kamp følges ad."""
     now, games = now or db.now(), {}
@@ -1000,6 +1005,7 @@ def log_units(con):
         books.setdefault(tuple(key), []).append((odds, book))
     sure = {tuple(key): (p, n) for *key, p, n in seen["market"]}
     ms = {m["id"]: m for m in upcoming(con)}
+    only = {i for i, m in ms.items() if m["league"] in odds_only.LEAGUES}
     rows, tips = [], []
     for r in con.execute("SELECT * FROM outcomes"):
         m, key = ms.get(r["match_id"]), tuple(r[k] for k in ("match_id", "subject", "market", "line", "selection"))
@@ -1011,18 +1017,19 @@ def log_units(con):
         if key not in sure:
             odds, book = max(books[key])
             if r["subject"] != "hold" and 0 < r["p"] * odds - 1 <= .15:  # samme grænser som fanen Spillere
-                tips.append((db.now(), *key, r["text"], 1, round(r["p"], 4), odds, book, odds, "spiller", r["p"] * odds))
+                tips.append((db.now(), *key, r["text"], 1, round(r["p"], 4), odds, book, odds, "spiller", None, r["p"] * odds))
             continue
         (odds, book), (chance, count) = max(books[key]), sure[key]
         n = units(odds, chance, count)
         if n >= TIP:
-            tips.append((db.now(), *key, r["text"], n, round(chance, 4), odds, book, odds, "marked", chance * odds))
+            own = None if r["match_id"] in only or r["subject"].startswith("nb|") else round(r["p"], 4)  # uden model er r["p"] bookmakernes chance
+            tips.append((db.now(), *key, r["text"], n, round(chance, 4), odds, book, odds, "marked", own, chance * odds))
         rows.append((*key, n, round(chance, 3), max(.05, round(20 / odds) / 20), "marked"))
     con.executemany("DELETE FROM unit_log WHERE status='afventer' AND match_id=?", {(r[0],) for r in rows})
     con.executemany("INSERT INTO unit_log(match_id,subject,market,line,selection,units,p,need,method) VALUES(?,?,?,?,?,?,?,?,?)", rows)
     # Kun ét forslag pr. marked i en kamp. Det første står fast, også hvis units eller odds ændrer sig.
-    con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [t[:-1] for t in sorted(tips, key=lambda t: (-t[7], -t[-1]))])
+    con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method,model_p) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [t[:-1] for t in sorted(tips, key=lambda t: (-t[7], -t[-1]))])
     log_close(con)
     return len(rows)
 
@@ -1046,9 +1053,10 @@ def history(con):
     split = lambda f: [dict(name=k, **tip_sum([r for r in items if f(r) == k])) for k in sorted({f(r) for r in items}, reverse=f is by_units)]
     for r in items:
         r["close"] = close_value(r)
+        r["agree"] = agrees(r)
     shown, items = items, [r for r in items if r["method"] == "marked"]
     old = [r for r in shown if r["method"] != "marked"]
-    return dict(least=TIP, items=shown, players=tip_sum(players), total=tip_sum(items), old=len(old), close=[dict(name=k, **close_sum(v)) for k, v in (("Forslag med units", items), ("Spillerodds uden units", players), ("Gammel metode", old)) if v or v is items], groups=([dict(title="Metode", rows=[
+    return dict(least=TIP, items=shown, players=tip_sum(players), total=tip_sum(items), old=len(old), close=[dict(name=k, **close_sum(v)) for k, v in (("Forslag med units", items), ("Heraf: modellen enig", [r for r in items if r["agree"]]), ("Heraf: modellen uenig", [r for r in items if r["agree"] is False]), ("Spillerodds uden units", players), ("Gammel metode", old)) if v or v is items], groups=([dict(title="Metode", rows=[
         dict(name="Ny: mod markedet", **tip_sum(items)), dict(name="Gammel: modellen", **tip_sum(old))])] if old else []) + [
         dict(title="Units", rows=split(by_units)), dict(title="Sport", rows=split(lambda r: dict(fodbold="Fodbold", nba="NBA", nfl="NFL").get(r["sport"], r["sport"]))), dict(title="Liga", rows=split(lambda r: r["league"])),
         dict(title="Type spil", rows=split(lambda r: kinds.get(r["market"].split(":")[-1], "Spillere")))])
