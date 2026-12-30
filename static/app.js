@@ -274,34 +274,38 @@ async function suggestions() {
 /* ---------- Bedste spillerodds ---------- */
 const TYPES = {maal: "Målscorere", assist: "Assists", kort: "Kort", passing_yards: "Passing yards", passing_tds: "Passing touchdowns", attempts: "Passing attempts", rushing_yards: "Rushing yards", carries: "Rushing attempts",
   receiving_yards: "Receiving yards", receptions: "Receptions", nba_point: "Point", nba_rebounds: "Rebounds", nba_assists: "Assists", nba_treere: "Trepointsscoringer", nba_pra: "Point + rebounds + assists", nba_steals: "Steals", nba_blocks: "Blocks"};
-const star = {sport: "", kind: "", shown: 20};
+const star = {sport: "", kind: "", sort: "", shown: 20, days: {}};
 async function playerOdds() {
   const [{d, own, books, items}, h] = await Promise.all([ranked(), api("history")]), src = await sourceLine("propline", "nflverse", "openfootball", "openligadb", "wikipedia");
   const sport = i => d.matches[i[0]].sport;
   const all = items.filter(i => i[1] !== "hold" && i[13] && !begun(d.matches[i[0]])).map(i => Object.assign(i, {v: (i.q ? i.q.chance : i[6]) * i[10] - 1})).sort((a, b) => b.v - a.v);
   const weight = i => i.v / Math.max(i[10] - 1, .5);  // som units: samme værdi tæller mest ved lave odds, hvor chancen er mindst usikker
   app.innerHTML = `<h1>Bedste spillerodds</h1><p class="sub">Spillere i fodbold, NBA og NFL. ${checkedAt(books)}</p>
-  <div id="sport">${chips("Sport", {"": "Alle", fodbold: "Fodbold", nba: "NBA", nfl: "NFL"}, star.sport)}</div><div class="fields"><label>Type<select id="kind"></select></label></div><div id="out"></div>
+  <div id="sport">${chips("Sport", {"": "Alle", fodbold: "Fodbold", nba: "NBA", nfl: "NFL"}, star.sport)}</div><div id="sort">${chips("Sortér", {"": "Bedste først", dato: "Dato"}, star.sort)}</div><div class="fields"><label>Type<select id="kind"></select></label></div><div id="out"></div>
   <section><h2>Holder de?</h2><p>Spillerodds med units tæller med under <a href="#/forslag">Forslag</a>. For resten: ${soFar(h.players, "spillerodds")} Appen registrerer selv dem med en værdi fra 0 til 15 % og regner med 1 unit på hver.</p></section>
   ${fold("Sådan læser du listen", `<p><strong>Units</strong> gives kun, når Pinnacle og mindst to andre bookmakere har samme spiller og samme grænse. Så kan markedets chance beregnes, præcis som under Forslag.</p>
     <p><strong>NBA:</strong> Appen har ingen egen model for spillere. Chancen er den midterste af mindst 3 andre bookmakeres, uden margin.</p>
     <p><strong>NFL:</strong> Har Pinnacle ikke grænsen, bygger værdien på appens model. Den har ikke slået bookmakerne i test.</p>
     <p><strong>Fodbold:</strong> Bookmakerne sætter kun odds på, at det sker, så markedets chance er ukendt. Værdien bygger alene på modellen, og der gives ikke units. Mange bookmakere giver indsatsen retur, hvis spilleren ikke kommer på banen, men for målscorere tæller appen det som ikke ramt.</p>
     <p>Er værdien over 15 %, er det oftest en fejl, et forældet odds eller viden, modellen mangler, fx en skade. De odds står for sig selv.</p>
-    <p>Odds med units står først, derefter dem med værdi. Ved samme værdi kommer lave odds før høje, fordi små chancer er mest usikre.</p>
+    <p>Under "Bedste først" står odds med units øverst, derefter dem med værdi. Ved samme værdi kommer lave odds før høje, fordi små chancer er mest usikre. Under "Dato" står de tidligste dage øverst, og hver dag begynder med de 10 bedste odds.</p>
     <p>Der er odds på målscorere og assists i Premier League, LaLiga, Serie A og Bundesliga og på kort i Premier League. Spillerodds til Superligaen, A-League og cykling er ikke tilgængelige i appen. I NBA og NFL kommer de typisk først kort før kampen.</p>`)}
   <p class="small muted">Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
   const basis = i => i.q ? ["Værdi mod markedet", "Markedets chance", i.q.chance] : isNba(i[1]) ? ["Værdi mod andre bookmakere", "Bookmakernes chance", i[6]] : ["Værdi ifølge modellen", "Modellens chance", i[6]];
   const row = (i, n) => { const [worth, whose, p] = basis(i); return `<li><a href="${spot(i)}"><span class="no">${n + 1}</span><span class="t"><strong>${esc(i[5])}</strong><span class="muted small">${where(d.matches[i[0]])}</span></span><span class="p"><b>${num(i[10], 2)}</b><span class="muted small">odds</span></span>
     ${i.u.n ? unitLine(i.u) : ""}<span class="wide">${facts([[worth, signed(i.v, "%")], [whose, chance(p)], ["Skal ramme", pct(1 / i[10], 1)], i.u.n ? ["Spil kun til mindst", least(i)] : ["Usikkerhed", `${chance(i[7])} til ${chance(i[8])}`]])}</span><span class="foot small muted">${esc(i[12])}${i.q || isNba(i[1]) ? "" : conf(i[9])}</span></a>${playBox(i, own, items)}</li>`; };
+  const dayOf = i => localDay(d.matches[i[0]]), numbered = list => `<ol class="rank">${list.map(row).join("")}</ol>`;
+  const byDay = list => [...new Set(list.map(dayOf))].sort().map(x => { const all = list.filter(i => dayOf(i) === x), n = star.days[x] || 10;
+    return `<h2 class="date">${nice(x)} <span class="muted small">${num(all.length)} odds</span></h2>${numbered(all.slice(0, n))}${all.length > n ? `<button data-day="${x}" class="wide-btn" aria-label="Vis 20 mere, ${nice(x).toLowerCase()}">Vis 20 mere</button>` : ""}`; }).join("");
   const draw = () => {
     const rows = all.filter(i => (!star.sport || sport(i) === star.sport) && (!star.kind || i[2] === star.kind)), odd = rows.filter(i => i.v > .15);
     const best = rows.filter(i => i.u.n).sort((a, b) => b.u.n - a.u.n || b.u.k - a.u.k), plus = rows.filter(i => !i.u.n && i.v > 0 && i.v <= .15).sort((a, b) => weight(b) - weight(a)), list = [...best, ...plus, ...rows.filter(i => i.v <= 0)];
     $("#out").innerHTML = rows.length ? `<p class="note">${best.length ? `${num(best.length)} af ${num(rows.length)} odds har units.` : `Ingen af de ${num(rows.length)} odds har units lige nu.`} ${plus.length ? `${num(plus.length)} andre har lidt værdi, men på et svagere grundlag.` : ""} Et typisk odds her ligger på ${signed(rows[Math.floor(rows.length / 2)].v, "%", 0)}.</p>
-      <ol class="rank">${list.slice(0, star.shown).map(row).join("")}</ol>${list.length > star.shown ? `<button id="more" class="wide-btn">Vis 20 mere</button>` : ""}
-      ${odd.length ? fold(`Mistænkeligt høje odds (${num(odd.length)})`, `<p>Over 15 % værdi skyldes oftest en fejl eller viden, appen mangler. Spil ikke på dem uden at undersøge hvorfor.</p><ol class="rank">${odd.map(row).join("")}</ol>`) : ""}`
+      ${star.sort ? byDay(list) : numbered(list.slice(0, star.shown))}${!star.sort && list.length > star.shown ? `<button id="more" class="wide-btn">Vis 20 mere</button>` : ""}
+      ${odd.length ? fold(`Mistænkeligt høje odds (${num(odd.length)})`, `<p>Over 15 % værdi skyldes oftest en fejl eller viden, appen mangler. Spil ikke på dem uden at undersøge hvorfor.</p>${numbered(star.sort ? [...odd].sort((a, b) => dayOf(a).localeCompare(dayOf(b))) : odd)}`) : ""}`
       : `<section class="empty"><p>Ingen spillerodds lige nu.</p><p class="muted">Odds på spillere kommer typisk få dage før kampen og hentes cirka hver time.</p></section>`;
     if ($("#more")) $("#more").onclick = () => { star.shown += 20; draw(); };
+    $("#out").querySelectorAll("[data-day]").forEach(b => b.onclick = () => { star.days[b.dataset.day] = (star.days[b.dataset.day] || 10) + 20; draw(); });
   };
   const kinds = () => {
     const has = Object.keys(TYPES).filter(k => all.some(i => i[2] === k && (!star.sport || sport(i) === star.sport))), league = {nba: "NBA", nfl: "NFL", fodbold: "fodbold"};
@@ -309,8 +313,9 @@ async function playerOdds() {
     $("#kind").innerHTML = `<option value="">Alle</option>${has.map(k => `<option value="${k}">${esc(TYPES[k])}${star.sport ? "" : ` (${league[sport(all.find(i => i[2] === k))]})`}</option>`).join("")}`;
     $("#kind").value = star.kind;
   };
-  bindChips($("#sport"), v => { star.sport = v; star.shown = 20; kinds(); draw(); });
-  $("#kind").onchange = e => { star.kind = e.target.value; star.shown = 20; draw(); };
+  bindChips($("#sport"), v => { star.sport = v; star.shown = 20; star.days = {}; kinds(); draw(); });
+  bindChips($("#sort"), v => { star.sort = v; star.shown = 20; star.days = {}; draw(); });
+  $("#kind").onchange = e => { star.kind = e.target.value; star.shown = 20; star.days = {}; draw(); };
   bindBets($("#out"), items, own);
   kinds(); draw();
 }

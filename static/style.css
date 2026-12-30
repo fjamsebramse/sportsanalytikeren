@@ -151,3 +151,5 @@ section[id]{scroll-margin-top:76px}
 @media(max-width:640px){nav a{font-size:11.5px;min-width:0;white-space:nowrap}}@media(max-width:350px){nav a{font-size:10.5px}}
 
 progress{width:100%;height:10px;accent-color:var(--accent)}
+h2.date{margin:22px 0 10px}
+#sort+.fields{margin-top:14px}
