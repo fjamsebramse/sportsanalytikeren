@@ -64,7 +64,7 @@ def players():
         print(f"[spillerdata] fejl: {type(e).__name__}")
     try:
         with Client(timeout=60) as c, db.connect() as con:
-            nba.results(con, c, propline.API + propline.SPORTS["NBA"], {"X-API-Key": os.environ["PROPLINE_KEY"]}, propline.team, spillerdata.KEEP // 4)
+            nba.results(con, c, propline.API + propline.SPORTS["NBA"], {"X-API-Key": os.environ["PROPLINE_KEY"]}, propline.team, spillerdata.KEEP // 2)
     except Exception as e:
         print(f"[nba] fejl: {type(e).__name__}")
 
@@ -166,6 +166,7 @@ def build(out, with_runtime=True):
         con.execute("DELETE FROM predictions WHERE kind='bruger'")
         con.execute("DELETE FROM favorites")
         con.execute("DELETE FROM prices")  # må vises, men ikke udgives som datasæt
+        con.execute("DELETE FROM starts")
         con.commit()
         con.execute("VACUUM")
         con.close()

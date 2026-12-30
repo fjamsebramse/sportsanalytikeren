@@ -15,7 +15,7 @@ from .. import db, props, scorers
 from .propline import API, SPORTS, team
 
 LEAGUES = {k: v for k, v in SPORTS.items() if v.startswith("soccer")}
-KEEP = 120        # så mange af dagens kald skal være tilbage til odds
+KEEP = 250        # så mange af dagens kald skal være tilbage til odds
 MOST = 420        # kampe pr. kørsel
 STATS = ("yellow_cards", "red_cards", "assists", "minutes", "started")
 

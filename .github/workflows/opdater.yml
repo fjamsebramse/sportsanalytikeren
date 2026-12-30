@@ -2,7 +2,7 @@
 name: Opdater appen
 on:
   schedule:
-    - cron: "23 */3 * * *"  # hver 3. time; kilder uden kampe i nærheden springes over
+    - cron: "23 * * * *"  # hver time for oddsenes skyld; kilder uden kampe i nærheden springes over
   workflow_dispatch:
   push:
     branches: [main]

@@ -27,17 +27,22 @@ def needed(m, market):
     return NEED[kind] | {"draw"} if kind == "vinder" and m["sport"] == "fodbold" else NEED[kind]
 
 
-def market_chances(con, m):
-    """{(emne, marked, grænse): ({udfald: chance}, antal bookmakere)}. Chancen er den laveste af Pinnacles og de øvriges median."""
+def fair_books(con, m):
+    """{(emne, marked, grænse): {bookmaker: {udfald: chance uden margin}}} for bookmakerne i MARKET."""
     raw, out = {}, {}
     for r in con.execute("SELECT * FROM prices WHERE match_id=?", (m["id"],)):
         if r["book"] in MARKET:
             raw.setdefault((r["subject"], r["market"], r["line"]), {}).setdefault(r["book"], {})[r["selection"]] = r["odds"]
     for key, books in raw.items():
-        fair = {}
-        for b, o in books.items():
-            if set(o) == needed(m, key[1]) and len(o) > 1 and .985 < sum(1 / x for x in o.values()) < 1.1:  # større margin: for lidt omsætning
-                fair[b] = dict(zip(o, careful(list(o.values()))))
+        out[key] = {b: dict(zip(o, careful(list(o.values())))) for b, o in books.items()
+                    if set(o) == needed(m, key[1]) and len(o) > 1 and .985 < sum(1 / x for x in o.values()) < 1.1}  # større margin: for lidt omsætning
+    return out
+
+
+def market_chances(con, m):
+    """{(emne, marked, grænse): ({udfald: chance}, antal bookmakere)}. Chancen er den laveste af Pinnacles og de øvriges median."""
+    out = {}
+    for key, fair in fair_books(con, m).items():
         sharp = fair.pop("pinnacle", None)
         if not sharp or len(fair) < 2:
             continue
@@ -893,6 +898,51 @@ def units(odds, chance, books):
 TIP = 1  # fra så mange units er et udfald et forslag
 
 
+def log_close(con, now=None):
+    """Gem Pinnacles aktuelle chance for de forslag, der ikke er begyndt. Den sidste før kampstart bliver stående som slutodds."""
+    now = now or db.now()
+    seen = con.execute("SELECT MAX(seen) FROM prices").fetchone()[0]
+    n, cache = 0, {}
+    for t in con.execute("SELECT t.rowid id, t.*, COALESCE(s.start, m.kickoff_utc, t.start) begins FROM tips t JOIN matches m ON m.id=t.match_id LEFT JOIN starts s ON s.match_id=t.match_id WHERE t.status='afventer'").fetchall():
+        if not t["begins"] or t["begins"][:16] <= now[:16]:
+            continue
+        con.execute("UPDATE tips SET start=? WHERE rowid=?", (t["begins"], t["id"]))
+        if t["match_id"] not in cache:
+            cache[t["match_id"]] = fair_books(con, get_match(con, t["match_id"]))
+        p = cache[t["match_id"]].get((t["subject"], t["market"], t["line"]), {}).get("pinnacle", {}).get(t["selection"])
+        if p and seen:
+            con.execute("UPDATE tips SET close_p=?, close_at=? WHERE rowid=?", (round(p, 4), seen, t["id"]))
+            n += 1
+    return n
+
+
+CLOSE = 3  # højst så mange timer før kampstart må målingen være taget for at tælle som slutodds
+
+
+def close_value(r, now=None):
+    """Forslagets værdi målt med slutodds. None, hvis kampen ikke er begyndt, eller Pinnacle ikke havde grænsen til sidst."""
+    if not r["close_p"] or not r["start"] or r["start"][:16] > (now or db.now())[:16]:
+        return None
+    gap = datetime.fromisoformat(r["start"].replace("Z", "+00:00")) - datetime.fromisoformat(r["close_at"])
+    return r["odds"] * r["close_p"] - 1 if gap <= timedelta(hours=CLOSE) else None
+
+
+def close_sum(rows, now=None):
+    """Kræver ikke resultater. Sikkerheden regnes pr. kamp, for flere forslag i samme kamp følges ad."""
+    now, games = now or db.now(), {}
+    begun = [r for r in rows if r["start"] and r["start"][:16] <= now[:16]]
+    for r in begun:
+        v = close_value(r, now)
+        if v is not None:
+            games.setdefault(r["match_id"], []).append(v)
+    values, means = [v for g in games.values() for v in g], [float(np.mean(g)) for g in games.values()]
+    sure = len(means) >= 30
+    wide = 1.96 * float(np.std(means, ddof=1)) / math.sqrt(len(means)) if sure else 0
+    return dict(begun=len(begun), n=len(values), games=len(games), mean=sum(values) / len(values) if values else None,
+                beat=sum(v > 0 for v in values) / len(values) if values else None,
+                lo=float(np.mean(means)) - wide if sure else None, hi=float(np.mean(means)) + wide if sure else None)
+
+
 def log_units(con):
     """Gem units før kampstart, så de kan holdes op mod facit. Odds gemmes ikke, kun den nødvendige træfsikkerhed i trin på 5 pp.
     Undtagelsen er de få udfald med mindst TIP units: de er appens forslag og låses med odds og units, første gang de opstår.
@@ -900,6 +950,7 @@ def log_units(con):
     books, seen = {}, prices(con)
     if not seen["updated"] or datetime.now(timezone.utc) - datetime.fromisoformat(seen["updated"]) > timedelta(1):
         return 0
+    starts = dict(con.execute("SELECT match_id, start FROM starts").fetchall())  # nogle kilder mangler starttid
     for *key, book, odds, _ in seen["items"]:
         books.setdefault(tuple(key), []).append((odds, book))
     sure = {tuple(key): (p, n) for *key, p, n in seen["market"]}
@@ -908,7 +959,8 @@ def log_units(con):
     for r in con.execute("SELECT * FROM outcomes"):
         m, key = ms.get(r["match_id"]), tuple(r[k] for k in ("match_id", "subject", "market", "line", "selection"))
         # Uden kendt starttid gemmes kun kampe fra i morgen, så intet gemmes efter kampstart.
-        if key not in books or not m or (m["kickoff_utc"][:16] <= db.now()[:16] if m["kickoff_utc"] else m["date"] <= today()):
+        begins = m and (starts.get(m["id"]) or m["kickoff_utc"])
+        if key not in books or not m or (begins[:16] <= db.now()[:16] if begins else m["date"] <= today()):
             continue
         con.execute("UPDATE tips SET last_odds=? WHERE match_id=? AND subject=? AND market=? AND line IS ? AND selection=? AND status='afventer'", (max(books[key])[0], *key))
         if key not in sure:
@@ -926,6 +978,7 @@ def log_units(con):
     # Kun ét forslag pr. marked i en kamp. Det første står fast, også hvis units eller odds ændrer sig.
     con.executemany("INSERT OR IGNORE INTO tips(created_at,match_id,subject,market,line,selection,text,units,p,odds,book,last_odds,method) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [t[:-1] for t in sorted(tips, key=lambda t: (-t[7], -t[-1]))])
+    log_close(con)
     return len(rows)
 
 
@@ -935,8 +988,7 @@ def tip_sum(rows):
     won = sum(r["status"] == "ramt" for r in done)
     return dict(saved=len(rows), settled=len(done), hits=won, staked=sum(r["units"] for r in done),
                 profit=sum(r["units"] * (r["odds"] - 1 if r["status"] == "ramt" else -1) for r in done),
-                need=sum(1 / r["odds"] for r in done) / len(done) if done else None,
-                beat=sum(r["odds"] / r["last_odds"] - 1 for r in done) / len(done) if done else None)
+                need=sum(1 / r["odds"] for r in done) / len(done) if done else None)
 
 
 def history(con):
@@ -947,9 +999,11 @@ def history(con):
     players, items = [r for r in items if r["method"] == "spiller"], [r for r in items if r["method"] != "spiller"]
     by_units = lambda r: f"{r['units']} unit{'s' if r['units'] > 1 else ''}"
     split = lambda f: [dict(name=k, **tip_sum([r for r in items if f(r) == k])) for k in sorted({f(r) for r in items}, reverse=f is by_units)]
+    for r in items:
+        r["close"] = close_value(r)
     shown, items = items, [r for r in items if r["method"] == "marked"]
     old = [r for r in shown if r["method"] != "marked"]
-    return dict(least=TIP, items=shown, players=tip_sum(players), total=tip_sum(items), old=len(old), groups=([dict(title="Metode", rows=[
+    return dict(least=TIP, items=shown, players=tip_sum(players), total=tip_sum(items), old=len(old), close=[dict(name=k, **close_sum(v)) for k, v in (("Forslag med units", items), ("Spillerodds uden units", players), ("Gammel metode", old)) if v or v is items], groups=([dict(title="Metode", rows=[
         dict(name="Ny: mod markedet", **tip_sum(items)), dict(name="Gammel: modellen", **tip_sum(old))])] if old else []) + [
         dict(title="Units", rows=split(by_units)), dict(title="Sport", rows=split(lambda r: dict(fodbold="Fodbold", nba="NBA", nfl="NFL").get(r["sport"], r["sport"]))),
         dict(title="Type spil", rows=split(lambda r: kinds.get(r["market"].split(":")[-1], "Spillere")))])
@@ -1132,7 +1186,7 @@ def checks(con, now=None):
 
 
 def update_due(con, source, now=None):
-    """Dagligt, men hver 3. time i dagene omkring kampe i kildens sport."""
+    """Dagligt, men hver 3. time i dagene omkring kampe i kildens sport. Appen opdateres cirka hver time."""
     now = now or datetime.now(timezone.utc)
     r = con.execute("SELECT last_checked, status FROM sources WHERE id=?", (source,)).fetchone()
     if not r or not r[0]:
@@ -1144,4 +1198,4 @@ def update_due(con, source, now=None):
     near = con.execute(f"SELECT 1 FROM matches WHERE league IN ({','.join('?' * len(leagues))}) AND date BETWEEN ? AND ? LIMIT 1",
                        (*leagues, (d - timedelta(1)).isoformat(), (d + timedelta(5 if source == "wikidata" else 1)).isoformat())).fetchone()
     return now - datetime.fromisoformat(r[0]) >= timedelta(
-        hours=.5 if (r[1] or "").startswith("fejl") else 3 if near else 24)
+        hours=.5 if (r[1] or "").startswith("fejl") else 2.8 if near else 24)  # lidt under 3, så små forsinkelser ikke koster en hel time

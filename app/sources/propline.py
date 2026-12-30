@@ -131,7 +131,7 @@ def match_of(event, league, known, upcoming):
 
 class PropLine(Source):
     def update(self, client, log=print):
-        head, rows, missing, failed, names, strange = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], [], {}, set()
+        head, rows, missing, failed, names, strange, starts = {"X-API-Key": os.environ["PROPLINE_KEY"]}, [], [], [], {}, set(), {}
         end = (date.today() + timedelta(16)).isoformat()
         for league, sport in SPORTS.items():
             with db.connect() as con:
@@ -156,6 +156,7 @@ class PropLine(Source):
                     continue
                 mid = match_of(e, league, known, upcoming)
                 if mid:
+                    starts[mid] = datetime.fromisoformat(e["commence_time"]).astimezone(timezone.utc).isoformat(timespec="seconds")
                     if league in PLAYER:
                         with db.connect() as con:
                             squad = {p["player_id"]: p["name"] for p in con.execute("SELECT p.player_id, p.name FROM players p JOIN matches m ON p.team IN (m.home, m.away) WHERE m.id=?", (mid,))} if league == "NFL" else None
@@ -170,6 +171,8 @@ class PropLine(Source):
         with db.connect() as con:
             con.execute("DELETE FROM prices")
             con.executemany("INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?,?,?)", [(*r, db.now()) for r in rows])
+            con.execute("DELETE FROM starts")
+            con.executemany("INSERT INTO starts VALUES(?,?)", starts.items())
             n = nba.refresh(con, names, BOOKS, MARKET)
         log(f"[propline] spillerodds: NFL {len({(r[0], r[1]) for r in rows if r[2] in PLAYER['NFL'].values()})} spillere, uden match: {sorted(strange) or 'ingen'}; NBA {len({(r[0], r[1]) for r in rows if r[2] in nba.MARKETS})} spillere, {n} grænser vurderet")
         log(f"[propline] {len(rows)} odds i {len({r[0] for r in rows})} kampe. Uden match: {missing or 'ingen'}. Fejlede: {failed or 'ingen'}")

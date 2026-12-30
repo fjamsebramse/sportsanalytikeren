@@ -28,7 +28,7 @@ eller uploade data selv.
 
 ## Telefonversionen (GitHub Pages)
 
-`.github/workflows/opdater.yml` kører hver 3. time på GitHub: henter nye data, afprøver modellerne og offentliggør appen.
+`.github/workflows/opdater.yml` kører cirka hver time på GitHub (kan være forsinket): henter odds hver gang og andre data højst hver 3. time, afprøver modellerne og offentliggør appen.
 Beregningerne sker i browseren med samme Python-kode (`app/web.py`, `static/worker.js`). Liste, favoritter og odds bliver i browseren.
 
 1. Vælg *Settings → Pages → Source: GitHub Actions* i repositoriet.
@@ -113,3 +113,9 @@ og hviledage i NBA. Skifter et NFL-hold quarterback, advarer appen i stedet.
 Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ikke. En skadet medspillers
 ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
 deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.
+
+## Slutodds
+
+Ved hver hentning gemmes Pinnacles chance uden margin for de forslag, hvis kamp ikke er begyndt. Den sidste før kampstart bliver
+stående. Er den højst 3 timer gammel, tæller den som slutodds, og forslagets værdi er `odds × chance − 1`. Resultatet står under
+Historik og kræver ikke, at kampen er afgjort. PropLines eget kald til slutodds kræver betaling og bruges ikke.
