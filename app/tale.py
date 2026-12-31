@@ -7,6 +7,7 @@ import json
 import math
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 KING = 2024  # første tale af kong Frederik
@@ -38,6 +39,12 @@ def trial(items, years):
     return dict(n=len(rows), brier=round(sum((p - hit) ** 2 for p, hit in rows) / len(rows), 3), right=sum((p >= .5) == hit for p, hit in rows)) if rows else None
 
 
+def index(texts):
+    """Alle ord med antal pr. tale (højst 9), så man kan søge. Rækkefølgen er alfabetisk; talerne kan ikke genskabes."""
+    seen = {y: Counter(re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", t.lower())) for y, t in texts.items()}
+    return {w: "".join(str(min(9, seen[y][w])) for y in texts) for w in sorted(set().union(*seen.values())) if len(w) > 1}
+
+
 def build(folder, topics):
     texts = {int(f.stem): f.read_text("utf-8") for f in sorted(Path(folder).glob("[0-9]*.txt"))}
     spec = json.loads(Path(topics).read_text("utf-8"))
@@ -48,7 +55,7 @@ def build(folder, topics):
         items.append(dict(text=t["text"], group=t["group"], counts=counts, base=chance(counts)[0], step=t.get("step", 0), p=p, lo=lo, hi=hi, why=t.get("why", ""), url=t.get("url", "")))
     items.sort(key=lambda i: (-i["p"], i["text"]))
     return dict(made=spec["made"], start=spec["start"], speeches=[dict(year=y, words=len(t.split()), url=spec["sources"][str(y)]) for y, t in texts.items()],
-                trial=trial(items, texts), items=items, style=spec.get("style", []), outline=spec.get("outline", []))
+                trial=trial(items, texts), items=items, words=index(texts), style=spec.get("style", []), outline=spec.get("outline", []))
 
 
 if __name__ == "__main__":

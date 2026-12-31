@@ -1371,4 +1371,5 @@ def test_speech_chances():
     assert up > .8 > mid > down > 0 and tale.chance(never, step=2)[0] > down
     assert tale.chance({**never, 2025: 1}, before=2025) == tale.chance({**never}, before=2025)  # talen, der gættes på, tæller ikke
     p, lo, hi = tale.chance({**never, 2024: 1})
+    assert tale.index({2024: "Hav og hav, e-mail 12", 2025: "Håb " * 12}) == {"e-mail": "10", "hav": "20", "håb": "09", "og": "10"}
     assert lo < p < hi

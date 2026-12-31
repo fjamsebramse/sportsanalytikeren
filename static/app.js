@@ -488,7 +488,10 @@ async function alarmPage() {
 }
 
 /* ---------- Kongens nytårstale ---------- */
-const talk = {group: ""};
+const talk = {group: "", q: ""};
+// Samme regnestykke som chance() i app/tale.py, uden skønnet over 2026.
+const spoken = (counts, years) => { let a = .3, b = .7; years.forEach((y, n) => { const w = y >= 2024 ? 1 : .35; +counts[n] ? a += w : b += w; });
+  const p = a / (a + b), sd = Math.sqrt(a * b / (a + b) ** 2 / (a + b + 1)), cut = x => Math.min(.97, Math.max(.02, x)); return [cut(p), cut(p - 1.28 * sd), cut(p + 1.28 * sd)]; };
 async function speech() {
   const d = await fetch("static/tale.json", {cache: "no-cache"}).then(r => r.json()), years = d.speeches.map(s => s.year), over = Date.now() >= +new Date(d.start);
   const mine = JSON.parse(localStorage.getItem("tale") || "{}"), groups = [...new Set(d.items.map(i => i.group))];
@@ -496,18 +499,32 @@ async function speech() {
   const worth = i => { const o = parseFloat(String(mine[i.text] ?? "").replace(",", ".")); return o > 1 ? `Værdi ifølge skønnet: <b>${signed(i.p * o - 1, "%")}</b>. ${i.p * o > 1.15 ? "Så stor en forskel betyder som regel, at skønnet er forkert, ikke at oddset er godt." : i.lo * o > 1 ? "Der er også værdi i den lave ende af usikkerheden." : i.p * o > 1 ? "I den lave ende af usikkerheden er der ingen værdi." : "Ingen værdi."}` : ""; };
   app.innerHTML = `<h1>Kongens nytårstale</h1><p class="sub">${over ? "Talen er holdt. Skønnene er fra før talen." : `Talen begynder ${nice(new Date(d.start).toLocaleDateString("sv-SE")).toLowerCase()} kl. ${kick({kickoff_utc: d.start})}.`} Beregnet ${stamp(d.made)}.</p>
   <div class="note"><p><strong>Kun for sjov.</strong> Kong Frederik har kun holdt ${num(years.filter(y => y >= 2024).length)} nytårstaler, så tallene er meget usikre. ${d.trial ? `I en prøve på dem ramte metoden kun ${num(d.trial.right / d.trial.n * 100, 0)} %.` : ""} De giver ikke units, og appen anbefaler ikke at spille på dem.</p></div>
+  <label class="find">Søg efter et ord<input type="search" id="word" autocomplete="off" autocapitalize="off" placeholder="fx klima eller soldat" value="${esc(talk.q)}"></label><div id="found" role="status"></div>
   <div id="group">${chips("Vis", {"": "Alle", ...Object.fromEntries(groups.map(g => [g, g]))}, talk.group)}</div><div id="out"></div>
   ${d.outline.length ? `<section><h2>Bud på talens opbygning</h2><p class="small muted">Et skøn ud fra de tidligere taler og året 2026. Det er ikke kongens ord.</p><ol>${d.outline.map(s => `<li>${esc(s)}</li>`).join("")}</ol></section>` : ""}
   ${d.style.length ? `<section><h2>Sådan plejer talen at være</h2><ul>${d.style.map(s => `<li>${esc(s)}</li>`).join("")}</ul></section>` : ""}
   ${fold("Sådan er det beregnet", `<p>Appen har talt ordene i ${years.length} tidligere nytårstaler. Kong Frederiks tæller næsten tre gange så meget som dronning Margrethes.</p><p>Derefter er chancen flyttet op eller ned efter, hvad der har fyldt i 2026. Den del er et skøn og ikke målt. Ved hvert ord kan du se, hvad optællingen alene siger.</p>
     ${d.trial ? `<p>Optællingen er prøvet på kongens egne taler, med kun de tidligere som grundlag. Den ramte rigtigt i ${num(d.trial.right)} af ${num(d.trial.n)} tilfælde. Det er kun lidt bedre end plat eller krone, og ordene er endda valgt med kendskab til talerne.</p>` : ""}
-    <p>Bøjninger og sammensatte ord tæller med, fx "Grønlands" og "grønlandske". Bookmakerne kan have andre regler, så læs dem, før du spiller.</p>`)}
+    <p>Bøjninger og sammensatte ord tæller med, fx "Grønlands" og "grønlandske". Søgningen finder alle ord, der begynder med det, du skriver, og kan derfor også ramme andre ord. Bookmakerne kan have andre regler, så læs dem, før du spiller.</p>`)}
   <section><h2>Kilder</h2><p class="small">${d.speeches.map(s => `<a href="${esc(s.url)}" rel="noreferrer">${s.year}</a> (${num(s.words)} ord)`).join(", ")}</p></section>
   <p class="small muted">Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>`;
-  const draw = () => { $("#out").innerHTML = `<ol class="rank">${d.items.filter(i => !talk.group || i.group === talk.group).map((i, n) => `<li><div class="word"><span class="no">${n + 1}</span><span class="t"><strong>${esc(i.text)}</strong><span class="muted small">${past(i)}</span></span><span class="p"><b>${pct(i.p)}</b><span class="muted small">fair odds ${num(1 / i.p, 2)}</span></span>
+  const parts = s => s.toLowerCase().split(/[^\p{L}-]+/u).filter(Boolean);
+  const fits = i => { const q = parts(talk.q), t = parts(i.text).filter(w => !["eller", "min", "kong", "prins", "prinsesse", "dronning"].includes(w) || q.includes(w)); return q.every(x => t.some(w => w.startsWith(x) || (w.length > 3 && x.startsWith(w)))); };
+  const lookup = listed => {
+    const q = parts(talk.q);
+    if (!q.length || q.join("").length < 2) return "";
+    if (q.length > 1) return listed ? "" : `<p>Udtrykket er ikke på listen. Søg på ét ord ad gangen for at se, om det er brugt før.</p>`;
+    const forms = Object.keys(d.words).filter(w => w.startsWith(q[0])), sums = years.map((_, n) => forms.reduce((s, w) => s + +d.words[w][n], 0)), hit = years.filter((_, n) => sums[n]), [p, lo, hi] = spoken(sums, years);
+    return `<p><strong>${hit.length ? `Ord, der begynder med "${esc(q[0])}", er brugt i ${hit.length} af ${years.length} taler.` : `Ingen af de ${years.length} taler har ord, der begynder med "${esc(q[0])}".`}</strong></p>
+      ${hit.length ? `<p class="small">${years.map((y, n) => sums[n] ? `${y}: ${num(sums[n])}` : "").filter(Boolean).join(", ")}</p><p class="small muted">Fundet: ${forms.slice(0, 12).map(esc).join(", ")}${forms.length > 12 ? ` og ${num(forms.length - 12)} andre` : ""}</p>` : ""}
+      ${listed ? "" : over ? "" : `<p class="small">Optællingen alene giver ${pct(p)}, fair odds ${num(1 / p, 2)}. Usikkerhed ${pct(lo)} til ${pct(hi)}. Den ved intet om 2026.</p>`}`; };
+  const draw = () => { const rows = d.items.filter(i => (talk.q.trim() ? fits(i) : !talk.group || i.group === talk.group)), text = lookup(rows.length);
+    $("#group").hidden = !!talk.q.trim(); $("#found").innerHTML = text ? `<section>${text}</section>` : "";
+    $("#out").innerHTML = !rows.length ? "" : `<ol class="rank">${rows.map((i, n) => `<li><div class="word"><span class="no">${n + 1}</span><span class="t"><strong>${esc(i.text)}</strong><span class="muted small">${past(i)}</span></span><span class="p"><b>${pct(i.p)}</b><span class="muted small">fair odds ${num(1 / i.p, 2)}</span></span>
       <span class="wide small">${i.why ? `${esc(i.why)}${i.url ? ` <a href="${esc(i.url)}" rel="noreferrer">Kilde</a>` : ""} ` : ""}<span class="muted">${i.step ? `Optællingen alene: ${pct(i.base)}. ` : ""}Usikkerhed ${pct(i.lo)} til ${pct(i.hi)}.</span></span>
       ${over ? "" : `<label class="wide small">Dit odds<input inputmode="decimal" size="6" data-word="${esc(i.text)}" value="${esc(mine[i.text] ?? "")}"></label><span class="wide small" role="status">${worth(i)}</span>`}</div></li>`).join("")}</ol>`;
     $("#out").querySelectorAll("[data-word]").forEach(x => x.oninput = () => { mine[x.dataset.word] = x.value; localStorage.setItem("tale", JSON.stringify(mine)); x.closest(".word").querySelector("[role=status]").innerHTML = worth(d.items.find(i => i.text === x.dataset.word)); }); };
+  $("#word").oninput = e => { talk.q = e.target.value; draw(); };
   bindChips($("#group"), v => { talk.group = v; draw(); });
   draw();
 }
