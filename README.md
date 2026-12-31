@@ -114,6 +114,11 @@ Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ik
 ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
 deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.
 
+## Kongens nytårstale
+
+Siden under *Mere* bygger på `static/tale.json`. `app/tale.py` tæller emnerne i `tale/emner.json` i de tidligere taler fra kongehuset.dk. Selve talerne ligger ikke her.
+Filen laves i hånden en gang om året. Tallene er løse skøn og giver ikke units.
+
 ## Alarm
 
 Under *Mere > Alarm* kan telefonen få besked, når et forslag har mindst det valgte antal units (Web Push). Telefonen laver selv nøgle og abonnement og viser dem som

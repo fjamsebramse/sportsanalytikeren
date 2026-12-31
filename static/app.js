@@ -418,6 +418,7 @@ async function more() {
   app.innerHTML = `<h1>Mere</h1><section class="list menu">
     <a class="fix two" href="#/guide"><span class="t"><span>Sådan bruger du appen</span><span class="muted small">Din plan til og med 10. marts 2027</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
+    <a class="fix two" href="#/nytaarstale"><span class="t"><span>Kongens nytårstale</span><span class="muted small">Hvilke ord og temaer nævner kongen?</span></span><span class="go" aria-hidden="true">›</span></a>
     ${WEB ? `<a class="fix two" href="#/alarm"><span class="t"><span>Alarm</span><span class="muted small">Få besked på telefonen, når der er et forslag</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}
     <a class="fix two" href="#/favoritter"><span class="t"><span>Favoritter</span><span class="muted small">Dine hold og spillere</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/mine-spil"><span class="t"><span>Mine spil</span><span class="muted small">Spil, du selv har markeret som spillet, med gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
@@ -484,6 +485,31 @@ async function alarmPage() {
     $("#try").onclick = async () => { try { await (await navigator.serviceWorker.ready).showNotification("Prøve fra Sportsanalytikeren", {body: "Telefonen må vise beskeder.", icon: "static/icon-192.png", tag: "prøve"}); $("#said").textContent = "Prøven er sendt. Ser du den ikke, så tjek beskeder for appen i telefonens indstillinger."; } catch { $("#said").textContent = "Telefonen kan ikke vise beskeder. Slå dem til i telefonens indstillinger."; } };
     $("#off").onclick = async () => { const sub = await standing(navigator.serviceWorker.ready); await sub?.unsubscribe(); localStorage.removeItem("alarm"); await alarmPage(); app.querySelector(".sub").insertAdjacentHTML("afterend", `<div class="note"><p>Alarmen er slået fra. Du kan også <a href="${esc(secrets)}" target="_blank" rel="noreferrer">slette ALARM på GitHub</a>.</p></div>`); };
   }
+}
+
+/* ---------- Kongens nytårstale ---------- */
+const talk = {group: ""};
+async function speech() {
+  const d = await fetch("static/tale.json", {cache: "no-cache"}).then(r => r.json()), years = d.speeches.map(s => s.year), over = Date.now() >= +new Date(d.start);
+  const mine = JSON.parse(localStorage.getItem("tale") || "{}"), groups = [...new Set(d.items.map(i => i.group))];
+  const past = i => { const all = Object.keys(i.counts), hit = all.filter(y => i.counts[y]), of = `${all.length}${all.length < years.length ? " af kongens egne" : ""} taler`; return !hit.length ? `Ikke nævnt i ${of}` : `Nævnt i ${hit.length === all.length ? `alle ${of}` : `${hit.length} af ${of}: ${hit.join(", ")}`}`; };
+  const worth = i => { const o = parseFloat(String(mine[i.text] ?? "").replace(",", ".")); return o > 1 ? `Værdi ifølge skønnet: <b>${signed(i.p * o - 1, "%")}</b>. ${i.p * o > 1.15 ? "Så stor en forskel betyder som regel, at skønnet er forkert, ikke at oddset er godt." : i.lo * o > 1 ? "Der er også værdi i den lave ende af usikkerheden." : i.p * o > 1 ? "I den lave ende af usikkerheden er der ingen værdi." : "Ingen værdi."}` : ""; };
+  app.innerHTML = `<h1>Kongens nytårstale</h1><p class="sub">${over ? "Talen er holdt. Skønnene er fra før talen." : `Talen begynder ${nice(new Date(d.start).toLocaleDateString("sv-SE")).toLowerCase()} kl. ${kick({kickoff_utc: d.start})}.`} Beregnet ${stamp(d.made)}.</p>
+  <div class="note"><p><strong>Kun for sjov.</strong> Kong Frederik har kun holdt ${num(years.filter(y => y >= 2024).length)} nytårstaler, så tallene er meget usikre. ${d.trial ? `I en prøve på dem ramte metoden kun ${num(d.trial.right / d.trial.n * 100, 0)} %.` : ""} De giver ikke units, og appen anbefaler ikke at spille på dem.</p></div>
+  <div id="group">${chips("Vis", {"": "Alle", ...Object.fromEntries(groups.map(g => [g, g]))}, talk.group)}</div><div id="out"></div>
+  ${d.outline.length ? `<section><h2>Bud på talens opbygning</h2><p class="small muted">Et skøn ud fra de tidligere taler og året 2026. Det er ikke kongens ord.</p><ol>${d.outline.map(s => `<li>${esc(s)}</li>`).join("")}</ol></section>` : ""}
+  ${d.style.length ? `<section><h2>Sådan plejer talen at være</h2><ul>${d.style.map(s => `<li>${esc(s)}</li>`).join("")}</ul></section>` : ""}
+  ${fold("Sådan er det beregnet", `<p>Appen har talt ordene i ${years.length} tidligere nytårstaler. Kong Frederiks tæller næsten tre gange så meget som dronning Margrethes.</p><p>Derefter er chancen flyttet op eller ned efter, hvad der har fyldt i 2026. Den del er et skøn og ikke målt. Ved hvert ord kan du se, hvad optællingen alene siger.</p>
+    ${d.trial ? `<p>Optællingen er prøvet på kongens egne taler, med kun de tidligere som grundlag. Den ramte rigtigt i ${num(d.trial.right)} af ${num(d.trial.n)} tilfælde. Det er kun lidt bedre end plat eller krone, og ordene er endda valgt med kendskab til talerne.</p>` : ""}
+    <p>Bøjninger og sammensatte ord tæller med, fx "Grønlands" og "grønlandske". Bookmakerne kan have andre regler, så læs dem, før du spiller.</p>`)}
+  <section><h2>Kilder</h2><p class="small">${d.speeches.map(s => `<a href="${esc(s.url)}" rel="noreferrer">${s.year}</a> (${num(s.words)} ord)`).join(", ")}</p></section>
+  <p class="small muted">Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>`;
+  const draw = () => { $("#out").innerHTML = `<ol class="rank">${d.items.filter(i => !talk.group || i.group === talk.group).map((i, n) => `<li><div class="word"><span class="no">${n + 1}</span><span class="t"><strong>${esc(i.text)}</strong><span class="muted small">${past(i)}</span></span><span class="p"><b>${pct(i.p)}</b><span class="muted small">fair odds ${num(1 / i.p, 2)}</span></span>
+      <span class="wide small">${i.why ? `${esc(i.why)}${i.url ? ` <a href="${esc(i.url)}" rel="noreferrer">Kilde</a>` : ""} ` : ""}<span class="muted">${i.step ? `Optællingen alene: ${pct(i.base)}. ` : ""}Usikkerhed ${pct(i.lo)} til ${pct(i.hi)}.</span></span>
+      ${over ? "" : `<label class="wide small">Dit odds<input inputmode="decimal" size="6" data-word="${esc(i.text)}" value="${esc(mine[i.text] ?? "")}"></label><span class="wide small" role="status">${worth(i)}</span>`}</div></li>`).join("")}</ol>`;
+    $("#out").querySelectorAll("[data-word]").forEach(x => x.oninput = () => { mine[x.dataset.word] = x.value; localStorage.setItem("tale", JSON.stringify(mine)); x.closest(".word").querySelector("[role=status]").innerHTML = worth(d.items.find(i => i.text === x.dataset.word)); }); };
+  bindChips($("#group"), v => { talk.group = v; draw(); });
+  draw();
 }
 
 /* ---------- Guide ---------- */
@@ -895,8 +921,8 @@ async function sourcesPage() {
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, guide, alarm: alarmPage, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
-const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere", guide: "mere", alarm: "mere"};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, guide, nytaarstale: speech, alarm: alarmPage, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
+const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere", guide: "mere", alarm: "mere", nytaarstale: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));

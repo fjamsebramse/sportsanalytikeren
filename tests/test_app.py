@@ -1361,3 +1361,14 @@ def test_alarm_is_sent_once_and_leaks_nothing(client, monkeypatch, capsys, tmp_p
     for text in (out.out + out.err, json.dumps(start), gzip.decompress((tmp_path / "site/data/sport.db.gz").read_bytes()).decode("latin-1")):
         assert secret not in text
         assert "web.push.apple" not in text and "yfWPiYE" not in text
+
+
+def test_speech_chances():
+    from app import tale
+    assert tale.mentions("grønl[aæ]nd", "Grønland, grønlandske og Sydgrønland") == 2
+    always, never = {y: 1 for y in range(2018, 2026)}, {y: 0 for y in range(2018, 2026)}
+    up, mid, down = tale.chance(always)[0], tale.chance({**never, 2024: 1})[0], tale.chance(never)[0]
+    assert up > .8 > mid > down > 0 and tale.chance(never, step=2)[0] > down
+    assert tale.chance({**never, 2025: 1}, before=2025) == tale.chance({**never}, before=2025)  # talen, der gættes på, tæller ikke
+    p, lo, hi = tale.chance({**never, 2024: 1})
+    assert lo < p < hi

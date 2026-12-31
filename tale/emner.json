@@ -1,0 +1,492 @@
+{
+ "made": "2026-12-31T12:30:00+00:00",
+ "start": "2026-12-31T17:00:00+00:00",
+ "sources": {
+  "2025": "https://www.kongehuset.dk/nyheder/laes-h-m-kongens-nytaarstale-2025",
+  "2024": "https://www.kongehuset.dk/nyheder/laes-h-m-kongens-nytaarstale-2024",
+  "2023": "https://www.kongehuset.dk/nyheder/laes-h-m-dronningens-nytaarstale-2023",
+  "2022": "https://www.kongehuset.dk/nyheder/laes-h-m-dronningens-nytaarstale-2022",
+  "2021": "https://www.kongehuset.dk/nyheder/laes-h-m-dronningens-nytaarstale-2021",
+  "2020": "https://www.kongehuset.dk/nyheder/laes-hm-dronningens-nytaarstale-2020",
+  "2019": "https://www.kongehuset.dk/nyheder/laes-hm-dronningens-nytaarstale-2019",
+  "2018": "https://www.kongehuset.dk/nyheder/laes-hm-dronningens-nytaarstale-2018",
+  "2017": "https://www.kongehuset.dk/nyheder/laes-hm-dronningens-nytaarstale-2017",
+  "2016": "https://www.kongehuset.dk/nyheder/laes-nytaarstalen-2016"
+ },
+ "topics": [
+  {
+   "group": "Riget",
+   "text": "Grønland",
+   "match": "grønland|grønlæ|grønlandsk",
+   "step": 1,
+   "why": "Grønland var årets store sag, og kongen besøgte øen i februar.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Riget",
+   "text": "Færøerne",
+   "match": "færø|færing",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Riget",
+   "text": "Kongeriget eller rigsfællesskabet",
+   "match": "rigsfællesskab|kongeriget",
+   "step": 1,
+   "why": "Sammenholdet i riget blev sat på prøve i år.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Riget",
+   "text": "Sydslesvig eller mindretallet",
+   "match": "sydslesvig|mindretal",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Riget",
+   "text": "Arktis",
+   "match": "arkti",
+   "step": 1,
+   "why": "Sikkerheden i Arktis fyldte i aftalen med USA i september.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Verden",
+   "text": "Ukraine",
+   "match": "ukrain",
+   "step": 1,
+   "why": "Nævnt hvert år, siden krigen begyndte i 2022. Der er kun en kort våbenhvile hen over nytår.",
+   "url": "https://www.npr.org/2026/12/31/g-s1-161835/russia-ukraine-ceasefire",
+   "since": 2022
+  },
+  {
+   "group": "Verden",
+   "text": "Rusland",
+   "match": "rusland|russisk|russer",
+   "step": 0,
+   "why": "En russisk fregat affyrede nødblus mod en dansk helikopter i september, men kongehuset plejer ikke at nævne landet.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Verden",
+   "text": "USA eller Amerika",
+   "match": "usa\\b|amerika",
+   "step": 1,
+   "why": "USA pressede på for at få Grønland, og der blev indgået en aftale i september.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Verden",
+   "text": "NATO",
+   "match": "nato",
+   "step": 1,
+   "why": "Nævnt i begge kongens taler, men aldrig af dronning Margrethe i de foregående otte. Sikkerheden i Arktis fyldte i år.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Verden",
+   "text": "Europa",
+   "match": "europa|europæ",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Verden",
+   "text": "Norden",
+   "match": "norden|nordisk|nordiske",
+   "step": 1,
+   "why": "Kong Harald af Norge døde i august, og kongen er tæt knyttet til den norske kongefamilie.",
+   "url": "https://www.dr.dk/nyheder/udland/kongelige-fra-hele-verden-massiv-sikkerhed-og-trump-paa-gaestelisten-saadan-bliver-kong-haralds"
+  },
+  {
+   "group": "Verden",
+   "text": "Norge",
+   "match": "norge|norsk|nordmænd",
+   "step": 3,
+   "why": "Kong Harald døde i august, og kongeparret var med til begravelsen.",
+   "url": "https://www.dr.dk/nyheder/udland/kongelige-fra-hele-verden-massiv-sikkerhed-og-trump-paa-gaestelisten-saadan-bliver-kong-haralds"
+  },
+  {
+   "group": "Verden",
+   "text": "Kong Harald",
+   "match": "kong\\s+harald|harald",
+   "step": 3,
+   "why": "Kong Harald døde i august. Dødsfald i kongehusene er før blevet nævnt, men langt fra altid.",
+   "url": "https://www.dr.dk/nyheder/udland/kongelige-fra-hele-verden-massiv-sikkerhed-og-trump-paa-gaestelisten-saadan-bliver-kong-haralds"
+  },
+  {
+   "group": "Verden",
+   "text": "Australien",
+   "match": "australi",
+   "step": 3,
+   "why": "Kongeparret var på statsbesøg i dronning Marys fødeland i marts.",
+   "url": "https://royalwatcherblog.com/2026/12/26/state-visits-2026/"
+  },
+  {
+   "group": "Verden",
+   "text": "Baltikum, Estland, Letland eller Litauen",
+   "match": "balti|estland|letland|litauen",
+   "step": 1,
+   "why": "Kongeparret besøgte Estland og Litauen i januar.",
+   "url": "https://royalwatcherblog.com/2026/12/26/state-visits-2026/"
+  },
+  {
+   "group": "Verden",
+   "text": "Mellemøsten, Gaza eller Israel",
+   "match": "mellemøst|gaza|israel",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Verden",
+   "text": "Krig",
+   "match": "krig(?!er)",
+   "step": 0,
+   "why": "Kun talerne, siden krigen i Ukraine begyndte i 2022, tæller.",
+   "url": "",
+   "since": 2022
+  },
+  {
+   "group": "Verden",
+   "text": "Fred",
+   "match": "fred(?:en|s|ens|elig\\w*)?\\b",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Verden",
+   "text": "Frihed",
+   "match": "frihed",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Familien",
+   "text": "Dronning Mary",
+   "match": "dronning\\s+mary",
+   "step": 1,
+   "why": "Blev nævnt i begge kongens taler.",
+   "url": "",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Dronning Margrethe eller \"min mor\"",
+   "match": "min\\s+mor|dronning\\s+margrethe",
+   "step": 0,
+   "why": "Fyldte meget i 2024, men blev ikke nævnt i 2025.",
+   "url": "",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Kronprinsen",
+   "match": "kronprinsen|kronprins\\b",
+   "step": 0,
+   "why": "Tidligere var det kongen selv, så kun hans egne taler tæller.",
+   "url": "",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Prinsesse Isabella",
+   "match": "isabella",
+   "step": 2,
+   "why": "Hun blev student og begyndte som værnepligtig i august.",
+   "url": "https://lex.dk/Isabella_-_prinsesse_til_Danmark",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Prins Vincent",
+   "match": "vincent",
+   "step": 2,
+   "why": "Tvillingerne blev konfirmeret i april.",
+   "url": "https://en.wikipedia.org/wiki/Princess_Josephine_of_Denmark",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Prinsesse Josephine",
+   "match": "josephine",
+   "step": 1,
+   "why": "Tvillingerne blev konfirmeret i april.",
+   "url": "https://en.wikipedia.org/wiki/Princess_Josephine_of_Denmark",
+   "since": 2024
+  },
+  {
+   "group": "Familien",
+   "text": "Prins Joachim",
+   "match": "joachim",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Familien",
+   "text": "Hund",
+   "match": "hund(?:e|en|ene|es)?\\b",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Danmark",
+   "match": "danmark",
+   "step": 2,
+   "why": "Indgår i den faste afslutning.",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Gud bevare Danmark",
+   "match": "gud\\s+bevare\\s+danmark",
+   "step": 3,
+   "why": "Har afsluttet alle ti taler.",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Forsvaret",
+   "match": "forsvar",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Udsendte",
+   "match": "udsendte",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Soldater",
+   "match": "soldat",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Værnepligt",
+   "match": "værneplig|værnepligtig",
+   "step": 2,
+   "why": "Isabella aftjener værnepligt, og kongen takkede de værnepligtige sidste år.",
+   "url": "https://lex.dk/Isabella_-_prinsesse_til_Danmark"
+  },
+  {
+   "group": "Danmark",
+   "text": "Politiet",
+   "match": "politi(?:et|ets|folk\\w*|betjent\\w*)?\\b",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Beredskabet",
+   "match": "beredskab",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Droner",
+   "match": "drone",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Klima",
+   "match": "klima",
+   "step": 0,
+   "why": "Kongen har ikke brugt ordet i sine to taler.",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Natur",
+   "match": "natur(?!lig)",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Kunstig intelligens eller AI",
+   "match": "kunstig\\s+intelligens|ai\\b",
+   "step": 2,
+   "why": "En historiker gætter på det i TV 2. Dronning Margrethe nævnte det i 2023.",
+   "url": "https://nyheder.tv2.dk/live/samfund/2026-12-29-nytaar-2026/eksperter-gaetter--det-vil-kongen-sige-i-sin-nytaarstale?entry=4cf6bdee-c8a6-4091-9514-b427ba01e27a"
+  },
+  {
+   "group": "Danmark",
+   "text": "Unge",
+   "match": "unge|ungdom",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Børn",
+   "match": "børn|barn",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Ensomhed",
+   "match": "ensom",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Fællesskab",
+   "match": "fællesskab",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Sammenhold eller samhørighed",
+   "match": "sammenhold|samhørighed|sammenhængskraft",
+   "step": 1,
+   "why": "Et oplagt tema efter et år med pres på riget.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Danmark",
+   "text": "Tillid",
+   "match": "tillid",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Frivillige",
+   "match": "frivillig",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Håb",
+   "match": "håb(?:e|er|et|efuld\\w*)?\\b",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Taknemmelighed",
+   "match": "taknemmelig",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Kærlighed",
+   "match": "kærlighed",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Demokrati eller folketingsvalg",
+   "match": "demokrati|folketing|valget",
+   "step": 1,
+   "why": "Der var folketingsvalg 24. marts.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Danmark",
+   "text": "Dannebrog, flaget eller skibet",
+   "match": "dannebrog",
+   "step": 0,
+   "why": "Kongeparret var på sommertogt i juni.",
+   "url": "https://www.kongehuset.dk/nyheder/program-for-kongeparrets-sommertogt-2026"
+  },
+  {
+   "group": "Danmark",
+   "text": "Royal Run",
+   "match": "royal\\s+run",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Håndbold",
+   "match": "håndbold",
+   "step": 1,
+   "why": "Danmark vandt EM på hjemmebane 1. februar.",
+   "url": "https://en.wikipedia.org/wiki/2026_in_Denmark"
+  },
+  {
+   "group": "Danmark",
+   "text": "Cykling eller Vingegaard",
+   "match": "cykel|cykl|vingegaard",
+   "step": 1,
+   "why": "Jonas Vingegaard vandt Giro d'Italia som den første dansker.",
+   "url": "https://www.giroditalia.it/en/news/vingegaard-a-giant-in-pink/"
+  },
+  {
+   "group": "Danmark",
+   "text": "Håndværk",
+   "match": "håndværk|lærling",
+   "step": 0,
+   "why": "",
+   "url": ""
+  },
+  {
+   "group": "Danmark",
+   "text": "Forandring",
+   "match": "forandr",
+   "step": 0,
+   "why": "",
+   "url": ""
+  }
+ ],
+ "style": [
+  "Den varer omkring 1.550 til 1.600 ord. Begge kongens taler har haft den længde.",
+  "Den åbner med en tanke om tid og livets skiften og vender tilbage til den til sidst. I 2025 var det \"Sorger og glæder\", i 2024 den første og den sidste gang.",
+  "Den stiller modsætninger op mod hinanden: begyndelse og slutning, medgang og modgang, både-og.",
+  "Den går fra det nære, fx børnene, til krigen og verden og tilbage til hverdagen i Danmark.",
+  "Den takker altid. Politiet, beredskabet, forsvaret og de udsendte har fået tak i begge taler.",
+  "Den bruger små fortællinger fra kongens egne besøg og nævner gerne mindre byer og almindelige danskeres arbejde.",
+  "Den slutter med et godt nytår og \"Gud bevare Danmark\"."
+ ],
+ "outline": [
+  "Åbning: en enkel tanke om tid, forandring eller afsked.",
+  "Familien: Isabella som student og værnepligtig, måske tvillingernes konfirmation.",
+  "Afsked: et muligt mindeord om kong Harald og båndet til Norge.",
+  "Riget: Grønland og besøget i februar, med varme og respekt og uden at gå ind i politik.",
+  "Verden: Ukraine, frihed og fred, og at Danmark står sammen med Europa og NATO.",
+  "Danmark: de unge, fællesskabet og måske kunstig intelligens over for det menneskelige.",
+  "Tak til de udsendte, forsvaret, politiet og beredskabet, og et godt nytår."
+ ]
+}
