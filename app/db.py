@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS market_lines(
   match_id TEXT NOT NULL, market TEXT NOT NULL, line REAL, selection TEXT NOT NULL, p REAL NOT NULL, lo REAL NOT NULL, hi REAL NOT NULL, books INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_market_lines ON market_lines(match_id);
 CREATE TABLE IF NOT EXISTS starts(match_id TEXT PRIMARY KEY, start TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS alarms(match_id TEXT PRIMARY KEY, units INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS alarm_codes(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS favorites(kind TEXT, key TEXT, label TEXT, PRIMARY KEY(kind, key));
 CREATE TABLE IF NOT EXISTS backtests(id TEXT PRIMARY KEY, created_at TEXT, params TEXT, report TEXT);
 """

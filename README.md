@@ -114,6 +114,12 @@ Kendte begrænsninger: Vejr, rejseafstand og bekræftede opstillinger indgår ik
 ekstra chancer fordeles ikke automatisk; ret eventuelt snaps-procenten. I NFL's sidste uger kan hold hvile
 deres stamspillere, og det kender modellen ikke. Skader indgår slet ikke i NBA og fodbold.
 
+## Alarm
+
+Under *Mere > Alarm* kan telefonen få besked, når et forslag har mindst det valgte antal units (Web Push). Telefonen laver selv nøgle og abonnement og viser dem som
+en kode, der gemmes som GitHub-hemmeligheden `ALARM`. `app/alarm.py` vælger beskederne under opdateringen og sender dem krypteret, når siden er udgivet. Uden hemmeligheden
+sker der intet. Kun et fingeraftryk af koden og de kampe, der er givet besked om, står i de offentlige data.
+
 ## Modellens mening
 
 `tips.model_p` er modellens chance, da et forslag opstod. Den påvirker ikke units. Historik viser forslag, hvor modellen var enig og uenig,

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 
-from . import backtest, db, market, nba, service, web
+from . import alarm, backtest, db, market, nba, service, web
 from .sources import SOURCES, propline, spillerdata
 from .sources.base import Client
 
@@ -178,7 +178,7 @@ def build(out, with_runtime=True):
         (out / "data" / "sport.db.gz").write_bytes(gzip.compress(slim.read_bytes(), 9, mtime=0))
     # Vises med det samme, mens telefonen gør beregningerne klar.
     first = {p: json.loads(web.handle(p)[1]) for p in ("status", "matches?", "backtest", "outcomes", "history")}
-    (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), answers=first)), "utf-8")
+    (out / "data" / "start.json").write_text(json.dumps(dict(built=db.now(), project=project(), alarm=alarm.status(), answers=first)), "utf-8")
     with db.connect() as con:
         (out / "data" / "odds.json").write_text(json.dumps(service.prices(con)), "utf-8")
     print(f"[web] {out}: {sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6:.1f} MB")
@@ -189,4 +189,10 @@ def run(out, address=None):
         restore(address)
     db.init()
     refresh()
+    try:
+        with db.connect() as con:
+            alarm.prepare(con)
+    except Exception as e:  # alarmen må aldrig stoppe siden
+        alarm.queue().unlink(missing_ok=True)
+        print(f"[alarm] fejl: {type(e).__name__}")
     build(out)

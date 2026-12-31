@@ -20,6 +20,7 @@ if (WEB) {
       // Vent kort på service workeren, så filerne gemmes allerede første gang.
       const taken = navigator.serviceWorker.controller ? 0 : new Promise(r => navigator.serviceWorker.addEventListener("controllerchange", r, {once: true}));
       navigator.serviceWorker.register("sw.js").catch(() => {});
+      navigator.serviceWorker.addEventListener("message", e => { if (e.data?.forslag) { location.hash = "#/forslag"; location.reload(); } });  // trykket på en alarm: hent de nyeste odds
       await Promise.race([taken, new Promise(r => setTimeout(r, 3000))]);
     }
     navigator.storage?.persist?.().catch(() => {});
@@ -97,6 +98,8 @@ async function upkeep(st) {
       const stop = +new Date(project.changed) + 60 * DAY, ok = stop - Date.now() > 14 * DAY, d = day(new Date(stop).toLocaleDateString("sv-SE"));
       out.push({ok, title: "Tidsplan på GitHub", html: ok ? `GitHub kan stoppe tidsplanen ${d}, hvis koden ikke ændres inden. Du får besked her 14 dage før.` : `GitHub kan stoppe tidsplanen ${d}. <a href="${esc(project.url)}/edit/main/VEDLIGEHOLD.md" rel="noreferrer">Åbn logbogen</a>, skriv dagens dato på en ny linje, og tryk på Commit changes. Så udskydes det 60 dage.`});
     }
+    const bell = await alarmState();
+    if (bell.code) out.push({ok: bell.ok, title: "Alarm", html: `${bell.text}${bell.ok ? "" : ' <a href="#/alarm">Åbn Alarm</a>.'}`});
     const own = (await api("list")).items.length + (await api("favorites")).length, saved = +localStorage.getItem("kopi") || 0;
     const ok = !own || Date.now() - saved < 30 * DAY;
     out.push({ok, title: "Sikkerhedskopi", html: !own ? "Du har intet på din liste eller i favoritter endnu." : saved ? `Seneste kopi: ${stamp(saved)}.${ok ? "" : ' <a href="#/min-liste">Gem en ny kopi</a>.'}` : 'Din liste findes kun i denne browser. <a href="#/min-liste">Gem en kopi</a>.'});
@@ -266,6 +269,7 @@ async function suggestions() {
     ${unitLine(i.u)}${facts([[i[12], num(i[10], 2)], ["Spil kun til mindst", least(i)], ["Markedets chance", pct(i.q.chance, 1)], ["Værdi mod markedet", signed(i.q.chance * i[10] - 1, "%")]])}${playBox(i, own, items)}
     ${more.length ? `<details class="filter"><summary>Også værdi i samme kamp (${more.length})</summary><p class="small muted">Udfald i samme kamp hænger ofte sammen. Vælg helst kun ét, ellers er det reelt ét større spil.</p>${more.map(o => `<div class="also"><a href="${spot(o)}">${esc(o[5])}</a><span class="small muted">Odds ${num(o[10], 2)} hos ${esc(o[12])}, mindst ${least(o)}. ${o.u.n} ${o.u.n === 1 ? "unit" : "units"}, værdi ${signed(o.q.chance * o[10] - 1, "%")}.</span>${playBox(o, own, items)}</div>`).join("")}</details>` : ""}</section>`).join("")}</div>`
     : `<section class="empty"><p>Ingen spil med værdi lige nu.</p><p class="muted">Det er normalt. ${books.size ? "Bookmakerne betaler sjældent mere end markedet." : "Appen foreslår ikke spil ud fra gamle odds."} Kig igen senere. Odds hentes cirka hver time.</p></section>`}
+  ${WEB ? `<p class="small"><a href="#/alarm">Få besked, når der er et nyt forslag</a></p>` : ""}
   <section><h2>Holder forslagene?</h2><p>${soFar(h.total, "forslag")} <a href="#/historik">Se historikken</a></p></section>
   <p class="small muted">Værdien er regnet mod Pinnacle og mindst to andre bookmakere eller børser. Er oddset faldet under "Spil kun til mindst", er værdien væk. Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
   if ($("#tipsnow")) bindBets($("#tipsnow"), items, own);
@@ -414,11 +418,72 @@ async function more() {
   app.innerHTML = `<h1>Mere</h1><section class="list menu">
     <a class="fix two" href="#/guide"><span class="t"><span>Sådan bruger du appen</span><span class="muted small">Din plan til og med 10. marts 2027</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/kilder"><span class="t"><span>Status og kilder</span><span class="muted small">${bad ? `⚠ ${bad === 1 ? "Én ting kræver" : `${bad} ting kræver`} din opmærksomhed` : "Alt er i orden"}</span></span><span class="go" aria-hidden="true">›</span></a>
+    ${WEB ? `<a class="fix two" href="#/alarm"><span class="t"><span>Alarm</span><span class="muted small">Få besked på telefonen, når der er et forslag</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}
     <a class="fix two" href="#/favoritter"><span class="t"><span>Favoritter</span><span class="muted small">Dine hold og spillere</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/mine-spil"><span class="t"><span>Mine spil</span><span class="muted small">Spil, du selv har markeret som spillet, med gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/historik"><span class="t"><span>Historik</span><span class="muted small">Appens forslag med resultat, hitrate og gevinst eller tab</span></span><span class="go" aria-hidden="true">›</span></a>
     <a class="fix two" href="#/model"><span class="t"><span>Modelkvalitet</span><span class="muted small">Se, hvor godt modellen har ramt i test og i praksis</span></span><span class="go" aria-hidden="true">›</span></a>
     ${WEB ? `<a class="fix two" href="#/min-liste"><span class="t"><span>Sikkerhedskopi</span><span class="muted small">Gem eller indlæs din liste og dine favoritter</span></span><span class="go" aria-hidden="true">›</span></a>` : ""}</section>`;
+}
+
+/* ---------- Alarm ---------- */
+// Koden indeholder telefonens private nøgle. Den vises én gang og gemmes ikke her, kun dens fingeraftryk.
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const mark = async code => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code)))].map(x => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
+const standing = p => p.then(r => r.pushManager.getSubscription()).catch(() => null);
+async function alarmState() {
+  const code = JSON.parse(localStorage.getItem("alarm") || "null");
+  if (!code) return {};
+  const [site, sub] = await Promise.all([fetch("data/start.json", {cache: "no-cache"}).then(r => r.json()).catch(() => null), "PushManager" in window ? standing(navigator.serviceWorker.ready) : null]), got = site?.alarm;
+  const least = `mindst ${code.min} ${code.min === 1 ? "unit" : "units"}`, state = (ok, text) => ({code, got, ok, text});
+  if (Notification.permission !== "granted" || !sub) return state(false, "Telefonen tager ikke længere imod beskeder. Lav en ny kode.");
+  if (!site) return state(true, "Status er ikke tilgængelig uden net.");
+  if (!got || got.id !== code.id && got.ok) return state(false, "Venter på, at koden bliver gemt på GitHub, og at appen opdateres.");
+  return got.id === code.id && got.ok ? state(true, `Alarmen er slået til ved ${least}.`) : state(false, "Koden på GitHub kan ikke læses. Lav en ny, og kopiér den hele.");
+}
+async function makeCode(min) {
+  if (await Notification.requestPermission() !== "granted") throw new Error("Telefonen har ikke givet lov til beskeder. Slå dem til for appen i telefonens indstillinger, og prøv igen.");
+  const reg = await navigator.serviceWorker.ready, old = await reg.pushManager.getSubscription();
+  if (old) await old.unsubscribe();
+  const key = await crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, true, ["sign"]);
+  const sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey))});
+  const code = b64(new TextEncoder().encode(JSON.stringify({min, endpoint: sub.endpoint, p256dh: b64(sub.getKey("p256dh")), auth: b64(sub.getKey("auth")), d: (await crypto.subtle.exportKey("jwk", key.privateKey)).d})));
+  localStorage.setItem("alarm", JSON.stringify({id: await mark(code), min}));
+  return code;
+}
+async function alarmPage() {
+  const intro = `<h1>Alarm</h1><p class="sub">Få besked på telefonen, når der er et forslag med units. Appen behøver ikke at være åben.</p>`;
+  if (!WEB) { app.innerHTML = `${intro}<section class="empty"><p>Alarmen findes kun i telefonudgaven.</p></section>`; return; }
+  if (!("PushManager" in window && "Notification" in window && "serviceWorker" in navigator)) {
+    app.innerHTML = `${intro}<section><h2>Åbn appen fra hjemmeskærmen</h2><p>På iPhone virker beskeder kun, når appen ligger på hjemmeskærmen, og telefonen har iOS 16.4 eller nyere.</p><ol><li>Åbn siden i Safari.</li><li>Tryk på Del og derefter Føj til hjemmeskærm.</li><li>Åbn appen fra det nye ikon, og gå til Mere og Alarm.</li></ol></section>`; return; }
+  const s = await alarmState(), project = (await engine.start)?.project?.url, secrets = `${project}/settings/secrets/actions`;
+  app.innerHTML = `${intro}${s.code ? `<div class="note"><p><strong>${s.ok ? "" : "Ikke klar: "}${s.text}</strong></p></div>` : ""}
+  <section><h2>${s.code ? "Lav en ny kode" : "Slå alarmen til"}</h2><div class="fields"><label>Giv besked ved<select id="min">${[1, 2, 3, 4, 5].map(n => `<option value="${n}">${n === 5 ? "Kun 5 units" : `Mindst ${n} ${n === 1 ? "unit" : "units"}`}</option>`).join("")}</select></label></div>
+    <p class="small muted">De fleste forslag er på 1 unit. Vælger du mindst 3, kan der gå længe mellem beskederne.${s.code ? " Vil du ændre grænsen, skal du lave en ny kode og gemme den på GitHub igen. Den gamle holder op med at virke med det samme." : ""}</p>
+    <p><button id="make">${s.code ? "Lav ny kode" : "Lav min kode"}</button></p><div id="code" role="status"></div></section>
+  ${s.code ? `<section><h2>Prøv eller slå fra</h2><p>Prøven viser kun, om telefonen må vise beskeder. Den første rigtige besked hedder "Alarmen er slået til" og kommer fra GitHub.</p><p><button id="try">Vis en prøve</button> <button id="off">Slå alarmen fra</button></p><p id="said" role="status"></p></section>` : ""}
+  ${fold("Sådan virker alarmen", `<p>GitHub henter odds cirka hver time, men kan være forsinket. Beskeden sendes, når appen er opdateret, så forslaget ligger klar under Forslag.</p>
+    <p>Du får én besked pr. kamp. Du får kun en til, hvis kampens bedste forslag får flere units. Er telefonen slukket i over 2 timer, bliver beskeden ikke leveret, fordi oddset kan være forældet.</p>
+    <p>Beskeden går gennem telefonens egen beskedtjeneste, fx Apples, og er krypteret, så kun din telefon kan læse den. Koden indeholder nøglen til at sende dig beskeder. Den findes kun på din telefon, indtil du gemmer den som en hemmelighed på GitHub. Del den ikke med andre.</p>
+    <p>Vil du have ro om natten, så brug telefonens egen indstilling, fx Forstyr ikke.</p>`)}
+  <p class="small muted">Et forslag er et estimat og ikke en garanti. Tjek altid oddset, før du spiller. Du behøver ikke at spille, fordi du får en besked. Spil er for personer over 18 år.</p>`;
+  $("#min").value = s.code?.min || 1;
+  $("#make").onclick = async () => {
+    const box = $("#code"); $("#make").disabled = true; box.innerHTML = `<p class="muted">Laver koden…</p>`;
+    try {
+      const code = await makeCode(+$("#min").value), again = s.got;
+      box.innerHTML = `<ol><li><p>Kopiér koden. Den vises kun nu.</p><p><textarea id="secret" readonly rows="3" aria-label="Din kode">${code}</textarea></p><p><button id="copy">Kopiér koden</button></p></li>
+        <li><p>${project ? `<a href="${esc(again ? `${secrets}/ALARM` : `${secrets}/new`)}" target="_blank" rel="noreferrer">Åbn siden på GitHub</a>, og log ind, hvis du bliver bedt om det.` : "Åbn appens projekt på GitHub, og gå til Settings, Secrets and variables, Actions."}</p></li>
+        <li><p>${again ? "" : `Skriv <strong>ALARM</strong> i feltet Name. `}Sæt koden ind i feltet ${again ? "Value" : "Secret"}, og tryk på <strong>${again ? "Update secret" : "Add secret"}</strong>.</p></li>
+        <li><p>Vent på beskeden "Alarmen er slået til". Den kommer ved næste opdatering, typisk inden for 1-2 timer.${project ? ` Vil du ikke vente, så <a href="${esc(project)}/actions/workflows/opdater.yml" target="_blank" rel="noreferrer">åbn opdateringen</a>, og tryk på Run workflow.` : ""}</p></li></ol>`;
+      $("#copy").onclick = async () => { try { await navigator.clipboard.writeText(code); $("#copy").textContent = "Kopieret"; } catch { $("#secret").focus(); $("#secret").select(); $("#copy").textContent = "Markeret. Vælg Kopiér"; } };
+    } catch (e) { box.innerHTML = `<p>${esc(e.message)}</p>`; }
+    $("#make").disabled = false;
+  };
+  if (s.code) {
+    $("#try").onclick = async () => { try { await (await navigator.serviceWorker.ready).showNotification("Prøve fra Sportsanalytikeren", {body: "Telefonen må vise beskeder.", icon: "static/icon-192.png", tag: "prøve"}); $("#said").textContent = "Prøven er sendt. Ser du den ikke, så tjek beskeder for appen i telefonens indstillinger."; } catch { $("#said").textContent = "Telefonen kan ikke vise beskeder. Slå dem til i telefonens indstillinger."; } };
+    $("#off").onclick = async () => { const sub = await standing(navigator.serviceWorker.ready); await sub?.unsubscribe(); localStorage.removeItem("alarm"); await alarmPage(); app.querySelector(".sub").insertAdjacentHTML("afterend", `<div class="note"><p>Alarmen er slået fra. Du kan også <a href="${esc(secrets)}" target="_blank" rel="noreferrer">slette ALARM på GitHub</a>.</p></div>`); };
+  }
 }
 
 /* ---------- Guide ---------- */
@@ -830,8 +895,8 @@ async function sourcesPage() {
 
 /* ---------- Ruter, søgning og tema ---------- */
 const fail = e => { app.innerHTML = `<h1>Noget gik galt</h1><p class="note">${esc(e.message)}</p><p><a href="#/">Til forsiden</a></p>`; };
-const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, guide, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
-const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere", guide: "mere"};
+const pages = {"": home, kamp: match, hold: team, spiller: player, "min-liste": () => list(), "mine-spil": () => list("spil"), favoritter: favorites, topliste: toplist, guide, alarm: alarmPage, forslag: suggestions, spillerodds: playerOdds, mere: more, model, historik: historyPage, kilder: sourcesPage};
+const TAB = {favoritter: "mere", "mine-spil": "min-liste", kamp: "", hold: "", spiller: "", model: "mere", historik: "mere", kilder: "mere", guide: "mere", alarm: "mere"};
 async function route() {
   const [p, ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#/" + (TAB[p] ?? p) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));

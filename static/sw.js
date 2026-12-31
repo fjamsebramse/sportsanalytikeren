@@ -30,3 +30,18 @@ async function live(req, e) {
   const slow = new Promise(r => setTimeout(r, 6000, hit.clone()));  // dårlig forbindelse: brug den gemte
   return Promise.race([net.catch(() => hit), slow]).then(r => r.ok ? r : hit);
 }
+/* Alarm: beskeden er krypteret til denne telefon og sendes fra GitHub, når der er et forslag med units. */
+self.addEventListener("push", e => {
+  let m = {};
+  try { m = e.data.json(); } catch {}
+  e.waitUntil(registration.showNotification(m.title || "Nyt forslag", {body: m.body || "Åbn appen for at se det.", tag: m.tag || "forslag", icon: "static/icon-192.png"}));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const [open] = await clients.matchAll({type: "window"});
+    if (!open) return clients.openWindow(registration.scope + "#/forslag");
+    open.postMessage({forslag: true});
+    return open.focus();
+  })());
+});

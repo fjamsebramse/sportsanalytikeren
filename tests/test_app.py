@@ -14,7 +14,7 @@ import httpx
 import numpy as np
 import pytest
 
-from app import cycling, db, players, publish, web, scorers, service, teams
+from app import alarm, cycling, db, players, publish, web, scorers, service, teams
 from app.sources import base, names, nflverse, openfootball, openligadb, wikidata, wikipedia
 from app.stats import Unavailable, american, devig, nb_pmf, nb_tail
 
@@ -1282,3 +1282,82 @@ def test_models_opinion_is_locked_with_the_tip(client):
         assert ("Heraf: modellen enig" in names) != ("Heraf: modellen uenig" in names)
         for t in ("tips", "unit_log", "prices"):
             con.execute(f"DELETE FROM {t} WHERE match_id=?", (mid,))
+
+
+def alarm_code(least=1, endpoint="https://web.push.apple.com/TESTDATA"):
+    """Kode, som telefonen laver den. Nøglerne er fra eksemplet i RFC 8291."""
+    return alarm.b64(json.dumps(dict(min=least, endpoint=endpoint, auth="BTBZMqHH6r4Tts7J_aSIgg", d="yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+                                     p256dh="BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")).encode())
+
+
+def test_alarm_encryption_matches_the_standard():
+    from cryptography.hazmat.primitives.asymmetric import ec
+    c = alarm.read(alarm_code())
+    own = ec.derive_private_key(int.from_bytes(alarm.raw(c["d"])), ec.SECP256R1())
+    assert alarm.b64(alarm.encrypt(c, b"When I grow up, I want to be a watermelon", alarm.raw("DGv6ra1nlYgDCS1FRnbzlw"), own)) == (
+        "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")
+    head, body, sign = alarm.permit(c, "https://example.org").split("t=")[1].split(",")[0].split(".")
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    s = alarm.raw(sign)
+    own.public_key().verify(encode_dss_signature(int.from_bytes(s[:32]), int.from_bytes(s[32:])), f"{head}.{body}".encode(), ec.ECDSA(hashes.SHA256()))
+    assert json.loads(alarm.raw(body))["aud"] == "https://web.push.apple.com"
+
+
+def test_alarm_is_sent_once_and_leaks_nothing(client, monkeypatch, capsys, tmp_path):
+    for bad in ("", "abc", alarm_code(endpoint="https://example.org/x"), alarm_code(endpoint="https://web.push.apple.com.example.org/x"), alarm_code(6)):
+        assert alarm.read(bad) is None
+    with db.connect() as con:
+        service.rank(con)
+        r = con.execute("SELECT o.* FROM outcomes o JOIN matches m ON m.id=o.match_id WHERE o.market='points:vinder' AND o.selection='home' LIMIT 1").fetchone()
+        mid = r["match_id"]
+
+        def offer(home):
+            con.execute("DELETE FROM prices")
+            for b, x in (("pinnacle", 2.0), ("draftkings", 2.0), ("bovada", 2.0), ("unibet", home)):
+                con.executemany("INSERT INTO prices VALUES(?,'hold','points:vinder',NULL,?,?,?,?)", [(mid, s, b, o, db.now()) for s, o in (("home", x), ("away", 1.95 if x == 2.0 else 1.85))])
+
+        def ready():
+            alarm.prepare(con)
+            return json.loads(alarm.queue().read_text("utf-8")) if alarm.queue().exists() else []
+        offer(2.05)
+        low = alarm.current(con)
+        assert len(low) == 1 and low[0]["text"] == r["text"] and low[0]["units"] in (1, 2)
+        monkeypatch.delenv("ALARM", raising=False)
+        assert ready() == [] and alarm.status() is None
+        monkeypatch.setenv("ALARM", "forkert")
+        assert ready() == [] and alarm.status()["ok"] is False
+        monkeypatch.setenv("ALARM", alarm_code(3))
+        assert [m["title"] for m in ready()] == ["Alarmen er slået til"]  # for få units
+        assert ready() == []
+        offer(2.2)
+        n = alarm.current(con)[0]["units"]
+        assert n >= 3
+        got = ready()
+        assert len(got) == 1 and f"{n} units" in got[0]["title"] and r["text"] in got[0]["body"] and "2,20" in got[0]["body"] and "18+" in got[0]["body"]
+        assert ready() == []  # samme forslag igen
+        con.execute("UPDATE alarms SET units=1")
+        assert len(ready()) == 1  # flere units end sidst
+        con.execute("UPDATE matches SET kickoff_utc='2020-01-01T00:00:00Z' WHERE id=?", (mid,))
+        assert alarm.current(con) == []  # begyndt
+        many = [dict(n=0, units=u, text=f"Udfald {u}", odds=2.0) for u in (5, 4, 3, 2)]
+        assert alarm.message(many)["title"] == "4 nye forslag, op til 5 units" and "og 1 mere" in alarm.message(many)["body"]
+    import httpx
+    for answers, fine, calls in (([201], True, 1), ([500, 201], True, 2), ([410], True, 1), ([403], False, 1), ([500] * 4, False, 4)):
+        alarm.queue().write_text(json.dumps([dict(title="TESTDATA", body="x")]), "utf-8")
+        seen, left = [], list(answers)
+
+        def reply(q):
+            seen.append(q)
+            return httpx.Response(left.pop(0))
+        assert alarm.send("https://example.org", httpx.Client(transport=httpx.MockTransport(reply)), 0) is fine and len(seen) == calls
+        assert b"TESTDATA" not in seen[0].content and seen[0].headers["ttl"] == "7200" and not alarm.queue().exists()
+    from app import publish
+    publish.build(tmp_path / "site", with_runtime=False)
+    start = json.loads((tmp_path / "site/data/start.json").read_text("utf-8"))
+    assert start["alarm"] == dict(id=alarm.ident(), ok=True)
+    secret, out = alarm_code(3), capsys.readouterr()
+    import gzip
+    for text in (out.out + out.err, json.dumps(start), gzip.decompress((tmp_path / "site/data/sport.db.gz").read_bytes()).decode("latin-1")):
+        assert secret not in text
+        assert "web.push.apple" not in text and "yfWPiYE" not in text

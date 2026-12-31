@@ -44,6 +44,7 @@ jobs:
           python -m app.cli publish site "$ADRESSE"
         env:
           PROPLINE_KEY: ${{ secrets.PROPLINE_KEY }}
+          ALARM: ${{ secrets.ALARM }}
           ADRESSE: ${{ steps.pages.outputs.base_url }}
       - uses: actions/cache/save@v4
         if: always() && hashFiles('data/kampdata/kampdata.db') != ''
@@ -55,3 +56,7 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v4
+      - run: python -m app.alarm "$ADRESSE"  # efter udgivelsen, så forslaget er i appen, når man trykker på beskeden
+        env:
+          ALARM: ${{ secrets.ALARM }}
+          ADRESSE: ${{ steps.pages.outputs.base_url }}
