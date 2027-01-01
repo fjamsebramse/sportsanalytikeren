@@ -157,3 +157,5 @@ h2.date{margin:22px 0 10px}
 .word{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;padding:14px 16px}.word a{display:inline;padding:0;color:var(--accent);text-decoration:underline}.word label{display:flex;align-items:center;gap:8px}
 #group+#out{margin-top:14px}
 .find{display:block;margin:0 0 14px}.find input{display:block;width:100%;margin-top:6px}
+.taken{background:var(--page);border-radius:10px;padding:10px 12px;margin:10px 0}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:480px;margin:auto;background:var(--text);color:var(--surface);border-radius:12px;padding:12px 16px;z-index:20}#toast[hidden]{display:none}

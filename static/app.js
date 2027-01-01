@@ -196,6 +196,13 @@ const unitLine = u => !u.n ? `<span class="units" data-n="0"><b>Intet spil</b><s
 const bestOffer = all => { const top = all.reduce((a, b) => b.odds > a.odds ? b : a), fair = all.map(x => x.fair).filter(Boolean); return {odds: top.odds, book: top.book, fair: fair.length ? fair.reduce((a, b) => a + b) / fair.length : null}; };
 
 /* ---------- Brugerens egne spil ---------- */
+let toastTimer;
+function toast(text) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.append(t); }
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 5000);
+}
 const kr = v => `${num(v, v % 1 ? 2 : 0)} kr.`;
 const played = (own, id, subject, market, line, sel) => own.filter(i => i.stake != null && outcomeKey(i.match_id, i.subject, i.market, i.line, i.selection) === outcomeKey(id, subject, market, line, sel));
 const playedLine = bets => bets.map(b => `<span class="played small">✓ Spillet: ${kr(b.stake)} til odds ${num(b.odds, 2)}</span>`).join("");
@@ -223,6 +230,7 @@ function betForm(host, b, {title, odds, book, q, own}) {
       if (r.unavailable) throw new Error(r.unavailable);
       own.push({match_id: b.match_id, subject: b.subject, market: b.market, line: b.line ?? null, selection: b.selection, stake: amount, odds: price});
       host.innerHTML = `${playedLine([{stake: amount, odds: price}])} <a class="small" href="#/mine-spil">Se mine spil</a>`;
+      host.dispatchEvent(new CustomEvent("played", {bubbles: true}));
     } catch (err) { button.disabled = false; say(`Spillet er ikke gemt. ${err.message}.`); }
   };
 }
@@ -260,19 +268,29 @@ const least = i => num(Math.ceil(101 / i.q.chance - 1e-9) / 100, 2);  // mindst 
 /* ---------- Bedste forslag ---------- */
 async function suggestions() {
   const [{d, own, books, items}, h] = await Promise.all([ranked(), api("history")]), src = await sourceLine("propline", "nflverse", "openfootball", "openligadb", "wikipedia");
-  const good = items.filter(i => i.u.n && !begun(d.matches[i[0]])).sort((a, b) => b.u.n - a.u.n || b.u.k - a.u.k), games = new Map();
-  good.forEach(i => games.set(i[0], [...(games.get(i[0]) || []), i]));
-  const first = [...games.values()].map(g => g[0]), sum = first.reduce((s, i) => s + i.u.n, 0) * stake();
-  app.innerHTML = `<h1>Bedste forslag</h1><p class="sub">Spil, hvor Oddset, Unibet eller Bet25 betaler mere end markedet. ${checkedAt(books)}</p>
-  ${first.length ? `<p class="muted small" role="status">${num(first.length)} ${first.length === 1 ? "kamp" : "kampe"} med værdi. Indsats i alt, hvis du kun tager det bedste i hver kamp: ${kr(sum)}</p>
-  <div class="cards" id="tipsnow">${[...games.values()].map(([i, ...more]) => `<section class="card tip"><a class="head" href="${spot(i)}"><strong>${esc(i[5])}</strong><span class="muted small">${where(d.matches[i[0]])}</span></a>
-    ${unitLine(i.u)}${facts([[i[12], num(i[10], 2)], ["Spil kun til mindst", least(i)], ["Markedets chance", pct(i.q.chance, 1)], ["Værdi mod markedet", signed(i.q.chance * i[10] - 1, "%")]])}${playBox(i, own, items)}
+  const bets = () => own.items.filter(b => b.stake != null && d.matches[b.match_id] && !begun(d.matches[b.match_id]));
+  const named = b => items.find(i => outcomeKey(...i.slice(0, 5)) === outcomeKey(b.match_id, b.subject, b.market, b.line, b.selection))?.[5] || b.text;
+  const draw = () => {
+  const mine = bets(), taken = i => mine.filter(b => b.match_id === i[0]), games = new Map();  // spil på samme kamp
+  const good = items.filter(i => i.u.n && !begun(d.matches[i[0]])), left = good.filter(i => !played(mine, ...i.slice(0, 5)).length).sort((a, b) => b.u.n - a.u.n || b.u.k - a.u.k);
+  left.forEach(i => games.set(i[0], [...(games.get(i[0]) || []), i]));
+  const fresh = [...games.values()].map(g => g[0]).filter(i => !taken(i).length), sum = fresh.reduce((s, i) => s + i.u.n, 0) * stake();
+  const already = i => taken(i).length ? `<p class="taken small"><strong>Du har allerede spillet på kampen:</strong> ${taken(i).map(b => `${esc(named(b))}, ${kr(b.stake)} til odds ${num(b.odds, 2)}`).join("; ")}. Et spil mere i samme kamp giver større risiko på én kamp.</p>` : "";
+  $("#tips").innerHTML = `${games.size ? `<p class="muted small" role="status">${num(games.size)} ${games.size === 1 ? "kamp" : "kampe"} med værdi. ${fresh.length ? `Indsats i alt, hvis du kun tager det bedste i hver kamp: ${kr(sum)}` : ""}${fresh.length < games.size ? ` Du har allerede spillet på ${num(games.size - fresh.length)} af kampene.${fresh.length ? " Det er ikke regnet med i beløbet." : ""}` : ""}</p>
+  <div class="cards">${[...games.values()].map(([i, ...more]) => `<section class="card tip"><a class="head" href="${spot(i)}"><strong>${esc(i[5])}</strong><span class="muted small">${where(d.matches[i[0]])}</span></a>
+    ${already(i)}${unitLine(i.u)}${facts([[i[12], num(i[10], 2)], ["Spil kun til mindst", least(i)], ["Markedets chance", pct(i.q.chance, 1)], ["Værdi mod markedet", signed(i.q.chance * i[10] - 1, "%")]])}${playBox(i, own, items)}
     ${more.length ? `<details class="filter"><summary>Også værdi i samme kamp (${more.length})</summary><p class="small muted">Udfald i samme kamp hænger ofte sammen. Vælg helst kun ét, ellers er det reelt ét større spil.</p>${more.map(o => `<div class="also"><a href="${spot(o)}">${esc(o[5])}</a><span class="small muted">Odds ${num(o[10], 2)} hos ${esc(o[12])}, mindst ${least(o)}. ${o.u.n} ${o.u.n === 1 ? "unit" : "units"}, værdi ${signed(o.q.chance * o[10] - 1, "%")}.</span>${playBox(o, own, items)}</div>`).join("")}</details>` : ""}</section>`).join("")}</div>`
+    : good.length ? `<section class="empty"><p>Du har spillet alle forslag.</p><p class="muted">Nye forslag kommer, når odds ændrer sig. De hentes cirka hver time.</p></section>`
     : `<section class="empty"><p>Ingen spil med værdi lige nu.</p><p class="muted">Det er normalt. ${books.size ? "Bookmakerne betaler sjældent mere end markedet." : "Appen foreslår ikke spil ud fra gamle odds."} Kig igen senere. Odds hentes cirka hver time.</p></section>`}
+  ${mine.length ? fold(`Allerede spillet (${num(mine.length)})`, `<ul>${mine.map(b => `<li>${esc(named(b))}<br><span class="small muted">${where(d.matches[b.match_id]).replace("<br>", ", ")}. ${kr(b.stake)} til odds ${num(b.odds, 2)}</span></li>`).join("")}</ul><p class="small">Trykkede du forkert? Slet spillet under <a href="#/mine-spil">Mine spil</a>, så kommer forslaget tilbage.</p>`) : ""}`;
+  };
+  app.innerHTML = `<h1>Bedste forslag</h1><p class="sub">Spil, hvor Oddset, Unibet eller Bet25 betaler mere end markedet. ${checkedAt(books)}</p><div id="tips"></div>
   ${WEB ? `<p class="small"><a href="#/alarm">Få besked, når der er et nyt forslag</a></p>` : ""}
   <section><h2>Holder forslagene?</h2><p>${soFar(h.total, "forslag")} <a href="#/historik">Se historikken</a></p></section>
   <p class="small muted">Værdien er regnet mod Pinnacle og mindst to andre bookmakere eller børser. Er oddset faldet under "Spil kun til mindst", er værdien væk. Tallene er estimater og ikke garantier. Spil er for personer over 18 år.</p>${src}`;
-  if ($("#tipsnow")) bindBets($("#tipsnow"), items, own);
+  draw();
+  bindBets($("#tips"), items, own);
+  $("#tips").addEventListener("played", () => { draw(); toast("Spillet er gemt under Mine spil, og forslaget er skjult."); });
 }
 
 /* ---------- Bedste spillerodds ---------- */
